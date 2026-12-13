@@ -1,0 +1,12 @@
+#!/bin/bash
+set -euo pipefail
+
+GPU=$(readlink -e /dev/dri/by-path/pci-0000:00:02.0-render)
+
+test -c "$GPU"
+grep -qx 'DRIVER=i915' "/sys/class/drm/${GPU##*/}/device/uevent"
+
+sed -i "s|^drm_device = .*|drm_device = $GPU|" \
+    /var/lib/waydroid/waydroid.cfg
+
+waydroid upgrade -o

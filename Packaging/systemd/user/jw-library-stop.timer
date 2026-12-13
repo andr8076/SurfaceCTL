@@ -1,0 +1,6 @@
+[Unit]
+Description=Grace period for Android window replacement
+[Timer]
+OnActiveSec=4s
+AccuracySec=250ms
+Unit=jw-library-stop.service

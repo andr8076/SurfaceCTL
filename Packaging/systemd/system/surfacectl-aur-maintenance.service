@@ -1,0 +1,13 @@
+[Unit]
+Description=SurfaceCTL Power unattended AUR maintenance
+Wants=network-online.target
+After=network-online.target surfacectl-maintenance.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemd-inhibit --what=sleep:shutdown --mode=block --who=SurfaceCTL-Power --why=AUR-maintenance /usr/bin/python3 -I -B /usr/local/libexec/surfacectl-aur-maintenance.py
+TimeoutStartSec=infinity
+StateDirectory=surfacectl-power
+StateDirectoryMode=0755
+UMask=0022
+CPUWeight=20

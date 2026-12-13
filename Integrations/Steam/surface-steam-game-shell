@@ -1,0 +1,59 @@
+#!/bin/sh
+# Steam invokes this shell only for game launches. Do not query nvidia-smi
+# or force PCI power states: the kernel handles runtime power management.
+gpu=/sys/bus/pci/devices/0000:02:00.0
+policy=Auto
+case "${SteamAppId:-}" in
+    ''|*[!0-9]*) ;;
+    *) config_home=${XDG_CONFIG_HOME:-$HOME/.config}; f="$config_home/surface-gpu-control/steam-overrides/$SteamAppId"; [ ! -r "$f" ] || read -r policy < "$f" ;;
+esac
+if [ ! -e /run/surface-gpu-recovery/reboot-required ] && [ ! -e /run/surface-gpu-blocked ] && [ "$policy" != Intel ] && [ "$(cat "$gpu/vendor" 2>/dev/null)" = 0x10de ] &&
+   [ "$(cat "$gpu/device" 2>/dev/null)" = 0x1f36 ] &&
+   [ "$(basename "$(readlink "$gpu/driver" 2>/dev/null)")" = nvidia ]; then
+    reserve=/usr/lib/surfacectl/power/gpu_reserve.py
+    if [ ! -r "$reserve" ] || ! /usr/bin/python3 -I -B "$reserve"; then
+        logger -t surface-steam-gpu -- "NVIDIA launch refused: keyboard battery reserve (app ${SteamAppId:-unknown})" || :
+        exit 1
+    fi
+    # Outside the Steam runtime, restore device nodes before its sandbox starts.
+    if ! /usr/bin/surface-gpu-ensure-nodes; then
+        logger -t surface-steam-gpu -- "NVIDIA launch refused: device files not ready (app ${SteamAppId:-unknown})" || :
+        notify-send --app-name="GPU Control" --urgency=normal "NVIDIA not ready" "Graphics device recovery failed. Reconnect external power or restart with the keyboard attached." || :
+        exit 1
+    fi
+    export __NV_PRIME_RENDER_OFFLOAD=1
+    export __VK_LAYER_NV_optimus=NVIDIA_only
+    export __GLX_VENDOR_LIBRARY_NAME=nvidia
+    unset DRI_PRIME VK_LOADER_DRIVERS_SELECT VK_LOADER_DRIVERS_DISABLE VK_DRIVER_FILES VK_ICD_FILENAMES
+    choice=NVIDIA
+else
+    if [ "$policy" != Intel ] && [ -e /run/surface-gpu-recovery/reboot-required ]; then
+        notify-send --app-name="GPU Control" --urgency=normal "NVIDIA recovery required" "Starting on Intel. Restart with the keyboard attached to restore NVIDIA." || :
+    fi
+    unset __NV_PRIME_RENDER_OFFLOAD __VK_LAYER_NV_optimus __GLX_VENDOR_LIBRARY_NAME
+    export DRI_PRIME=0
+    export VK_LOADER_DRIVERS_SELECT="*intel*"
+    unset DXVK_FILTER_DEVICE_NAME VKD3D_FILTER_DEVICE_NAME
+    choice=Intel
+fi
+# Proton's Vulkan translation layers need NVIDIA, but Wine's GLX
+# initialization works with the default Xwayland vendor on this Surface.
+# Detect the Proton invocation rather than hard-coding individual app IDs.
+case "$*" in
+    */proton\ *|*/proton\"*|*/proton\'*)
+        if [ "$choice" = NVIDIA ]; then
+            unset __GLX_VENDOR_LIBRARY_NAME
+            export DXVK_FILTER_DEVICE_NAME='Quadro RTX 3000'
+            export VKD3D_FILTER_DEVICE_NAME='Quadro RTX 3000'
+        fi
+        ;;
+esac
+# Logging is best-effort, and never includes command arguments.
+if command -v logger >/dev/null 2>&1; then
+    logger -t surface-steam-gpu -- "Game launch: $choice (app ${SteamAppId:-unknown})" || :
+fi
+# Steam supplies a complete shell command as a single argument.
+if [ "$#" -eq 1 ]; then
+    exec /bin/sh -c "$1"
+fi
+exec /bin/sh "$@"

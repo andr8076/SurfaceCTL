@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -euo pipefail
+gpu=/sys/bus/pci/devices/0000:02:00.0
+[[ $EUID -eq 0 ]] || exit 1
+[[ -d $gpu ]] || exit 0
+[[ $(cat "$gpu/vendor") == 0x10de && $(cat "$gpu/device") == 0x1f36 ]] || exit 0
+[[ $(readlink "$gpu/driver" 2>/dev/null) == */nvidia ]] || exit 0
+exec 9>/run/surface-dtx-gpu.lock
+flock -w 5 9
+[[ $(readlink "$gpu/driver" 2>/dev/null) == */nvidia ]] || exit 0
+/usr/bin/nvidia-modprobe -c 0 -c 255
+/usr/bin/nvidia-modprobe -m
+/usr/bin/nvidia-modprobe -u
+for node in /dev/nvidia0 /dev/nvidiactl /dev/nvidia-modeset /dev/nvidia-uvm; do [[ -c $node ]] || { echo "Missing $node"; exit 1; }; done
+echo 'Surface GPU: NVIDIA device files verified'
+# Enable automatic power-off only for the two binaries tested or built for this exact kernel.
+if [[ $(uname -r) == 7.3.6-arch1-1-surface ]] && grep -qx 'DynamicPowerManagement: 2' /proc/driver/nvidia/params; then
+    id=$(od -An -tx1 -j16 /sys/module/nvidia/notes/.note.gnu.build-id | tr -d '[:space:]')
+    case "$id" in
+        3411ed152efef64a00e8a8c548788e144f8f550c|61c686e2ab7d62b0129ee6042f327ab23e053019)
+            printf 'auto\n' > "$gpu/power/control"
+            echo 'Surface GPU: automatic runtime power management enabled'
+            ;;
+        *) echo 'Surface GPU: unrecognized driver build; not enabling runtime power management' >&2; exit 1;;
+    esac
+fi

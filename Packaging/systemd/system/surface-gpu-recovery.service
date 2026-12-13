@@ -1,0 +1,10 @@
+[Unit]
+Description=Surface Book NVIDIA fault classification and conservative recovery
+After=surface-dtx-daemon.service
+ConditionPathExists=/sys/class/dmi/id/product_sku
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -B /usr/local/libexec/surface-gpu-recovery.py
+TimeoutStartSec=45
+Nice=10

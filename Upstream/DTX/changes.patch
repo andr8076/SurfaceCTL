@@ -1,0 +1,46 @@
+diff --git a/surface-dtx-userd/src/logic/core.rs b/surface-dtx-userd/src/logic/core.rs
+index a0e2aed..2fd0002 100644
+--- a/surface-dtx-userd/src/logic/core.rs
++++ b/surface-dtx-userd/src/logic/core.rs
+@@ -127,13 +127,12 @@ impl Core {
+ 
+         // display detachment-ready notification
+         let handle = Notification::create("Surface DTX")
+-            .summary("Surface DTX: Clipboard can be detached")
+-            .body("You can disconnect the clipboard now.")
+-            .hint_s("image-path", "input-tablet")
+-            .hint_s("category", "device.removed")
+-            .hint("urgency", 2)
+-            .hint("resident", true)
+-            .expires(Timeout::Never)
++            .summary("Surface DTX: Tablet can be detached")
++            .body("You can disconnect the tablet now.")
++            .icon("input-tablet")
++            .hint("urgency", 1u8)
++            .hint("transient", true)
++            .expires(Timeout::Millis(5000))
+             .build()
+             .show(&self.session).await
+             .context("Failed to display notification")?;
+@@ -314,14 +313,13 @@ impl Core {
+     }
+ 
+     async fn close_current_notification(&mut self) -> Result<()> {
+-        match self.notif {
+-            Some(handle) => {
+-                trace!(target: "sdtxu::notify", id = handle.id, "closing notification");
+-
+-                handle.close(&self.session).await
+-                    .context("Failed to close notification")
+-            },
+-            None => Ok(()),
++        if let Some(handle) = self.notif.take() {
++            trace!(target: "sdtxu::notify", id = handle.id, "closing notification");
++            if let Err(error) = handle.close(&self.session).await {
++                tracing::warn!(target: "sdtxu::notify", id = handle.id, %error,
++                               "Could not close notification; continuing");
++            }
+         }
++        Ok(())
+     }
+ }

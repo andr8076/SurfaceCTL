@@ -1,0 +1,497 @@
+#!/usr/bin/python
+import os, sys, subprocess, threading, time
+from pathlib import Path
+from urllib.parse import urlsplit
+from xml.etree import ElementTree as ET
+
+# Use the existing Surface camera corrections only within this application.
+if os.environ.get("SURFACE_QR_CAMERA_ENV") != "1":
+    env=os.environ.copy()
+    env["SURFACE_QR_CAMERA_ENV"]="1"
+    patched="/usr/lib/surfacectl/qr-scanner/libcamera"
+    if Path(patched).is_dir():
+        env["LD_LIBRARY_PATH"]=patched+(":"+env["LD_LIBRARY_PATH"] if env.get("LD_LIBRARY_PATH") else "")
+    env["__EGL_VENDOR_LIBRARY_FILENAMES"]="/usr/share/glvnd/egl_vendor.d/50_mesa.json"
+    os.execve(sys.executable,[sys.executable,*sys.argv],env)
+
+import gi
+for name,version in (("Gtk","3.0"),("Gdk","3.0"),("GdkPixbuf","2.0"),("Gst","1.0"),("GstVideo","1.0")):
+    gi.require_version(name,version)
+from gi.repository import Gtk,Gdk,GdkPixbuf,Gst,GstVideo,GLib,Pango
+Gst.init(None)
+
+CAMERAS={"rear":"_SB_.PCI0.I2C3.CAMR","front":"_SB_.PCI0.I2C2.CAMF"}
+
+def active_local_wayland_session():
+    try:
+        sid=subprocess.run(["/usr/bin/loginctl","show-seat","seat0","-p","ActiveSession","--value"],
+                           capture_output=True,text=True,timeout=3,check=True).stdout.strip()
+        if not sid:
+            return False
+        def value(key):
+            return subprocess.run(["/usr/bin/loginctl","show-session",sid,"-p",key,"--value"],
+                                  capture_output=True,text=True,timeout=3,check=True).stdout.strip()
+        return (value("User")==str(os.getuid()) and value("Active")=="yes"
+                and value("Remote")=="no" and value("Seat")=="seat0"
+                and value("Type")=="wayland")
+    except (OSError,subprocess.SubprocessError):
+        return False
+CSS=b"""
+.qr-window { background-color: @theme_bg_color; }
+.qr-title { font-size: 15pt; font-weight: 700; }
+.qr-muted { color: alpha(@theme_fg_color, 0.67); }
+.qr-small { font-size: 9pt; }
+.qr-preview { background-color: #111820; border-radius: 12px; }
+.qr-preview-label { color: #e8edf2; font-weight: 600; }
+.qr-camera-badge { background-color: rgba(15,23,32,0.82); color: #ffffff; border-radius: 14px; padding: 6px 12px; font-size: 10pt; font-weight: 600; }
+.qr-corner { border-color: #ffffff; border-style: solid; border-width: 0; }
+.qr-tl { border-top-width: 3px; border-left-width: 3px; border-top-left-radius: 8px; }
+.qr-tr { border-top-width: 3px; border-right-width: 3px; border-top-right-radius: 8px; }
+.qr-bl { border-bottom-width: 3px; border-left-width: 3px; border-bottom-left-radius: 8px; }
+.qr-br { border-bottom-width: 3px; border-right-width: 3px; border-bottom-right-radius: 8px; }
+.qr-result { background-color: @theme_base_color; border: 1px solid alpha(@theme_fg_color,0.15); border-radius: 10px; padding: 12px; }
+.qr-result-title { font-size: 11pt; font-weight: 700; }
+.qr-result-value { font-size: 11pt; }
+.qr-state { border-radius: 12px; padding: 4px 10px; background-color: alpha(@theme_fg_color,0.08); font-weight: 600; font-size: 9pt; }
+.qr-success { background-color: alpha(@theme_selected_bg_color,0.16); }
+.qr-touch { min-height: 34px; padding: 4px 10px; }
+"""
+
+def style(widget,*classes):
+    for c in classes: widget.get_style_context().add_class(c)
+    return widget
+
+def label(text="",*classes):
+    w=Gtk.Label(label=text)
+    w.set_xalign(0)
+    return style(w,*classes)
+
+def button(text,icon,callback,tooltip=None):
+    w=style(Gtk.Button(),"qr-touch")
+    row=Gtk.Box(spacing=7)
+    row.set_halign(Gtk.Align.CENTER)
+    if icon: row.pack_start(Gtk.Image.new_from_icon_name(icon,Gtk.IconSize.BUTTON),False,False,0)
+    w.caption=Gtk.Label(label=text)
+    row.pack_start(w.caption,False,False,0)
+    w.add(row)
+    if tooltip: w.set_tooltip_text(tooltip)
+    w.connect("clicked",callback)
+    return w
+
+def web_link(value):
+    try:
+        u=urlsplit(value)
+        return u.scheme.lower() in ("http","https") and bool(u.hostname)
+    except ValueError: return False
+
+def decode_image(path):
+    r=subprocess.run(["/usr/bin/zbarimg","--quiet","--xml","--nodbus","-Sdisable","-Sqrcode.enable","--",str(path)],
+                     capture_output=True,timeout=15,check=False)
+    if r.returncode not in (0,4): raise RuntimeError("Unable to read this image.")
+    if not r.stdout.strip(): return []
+    tree=ET.fromstring(r.stdout)
+    out=[]
+    for symbol in tree.findall(".//{*}symbol"):
+        if symbol.get("type")=="QR-Code":
+            data=symbol.find("{*}data")
+            if data is not None and data.text and data.text not in out: out.append(data.text)
+    return out
+
+class Scanner(Gtk.Application):
+    def __init__(self,test=False):
+        super().__init__(application_id="com.surface8076.QRScanner",
+                         flags=GioFlags(test))
+        self.test=test
+        self.pipeline=None
+        self.bus=None
+        self.bus_handler=None
+        self.camera="rear"
+        self.result=""
+        self.history=[]
+        self.frame=None
+        self.mode="idle"
+        self.request=0
+        self.preview_timer=0
+        self.closed=False
+
+    def do_activate(self):
+        if self.get_active_window():
+            self.get_active_window().present()
+            return
+        self.build()
+        if not self.test:
+            self.win.show_all()
+            self.refresh()
+            self.preview_timer=GLib.timeout_add(75,self.update_preview)
+            GLib.idle_add(self.start)
+
+    def build(self):
+        self.provider=Gtk.CssProvider()
+        self.provider.load_from_data(CSS)
+        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(),self.provider,Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        self.win=style(Gtk.ApplicationWindow(application=self,title="QR Scanner"),"qr-window")
+        self.win.set_default_size(710,630)
+        self.win.set_size_request(440,440)
+        self.win.connect("delete-event",self.close)
+        self.win.connect("key-press-event",self.on_key)
+
+        titlebar=Gtk.HeaderBar()
+        titlebar.set_title("QR Scanner")
+        titlebar.set_subtitle("SurfaceCTL")
+        titlebar.set_show_close_button(True)
+        self.win.set_titlebar(titlebar)
+        self.history_btn=button("History","view-history-symbolic",self.show_history,"View this session's scans")
+        titlebar.pack_end(self.history_btn)
+
+        outer=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=12)
+        outer.set_border_width(16)
+        self.win.add(outer)
+        top=Gtk.Box(spacing=10)
+        outer.pack_start(top,False,False,0)
+        intro=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=3)
+        top.pack_start(intro,True,True,0)
+        intro.pack_start(label("Scan a QR code","qr-title"),False,False,0)
+        intro.pack_start(label("Point the camera at a code, or open an image.","qr-muted"),False,False,0)
+        self.state=style(Gtk.Label(label="Ready"),"qr-state")
+        self.state.set_valign(Gtk.Align.CENTER)
+        top.pack_end(self.state,False,False,0)
+
+        self.overlay=style(Gtk.Overlay(),"qr-preview")
+        self.overlay.set_size_request(350,200)
+        outer.pack_start(self.overlay,True,True,0)
+        self.preview=Gtk.Image()
+        self.preview.set_halign(Gtk.Align.CENTER)
+        self.preview.set_valign(Gtk.Align.CENTER)
+        self.overlay.add(self.preview)
+        self.overlay.connect("size-allocate",self.on_resize)
+
+        self.guide=Gtk.Grid()
+        self.guide.set_halign(Gtk.Align.CENTER)
+        self.guide.set_valign(Gtk.Align.CENTER)
+        self.guide.set_size_request(200,200)
+        self.guide.set_column_homogeneous(True)
+        self.guide.set_row_homogeneous(True)
+        for col,row,ha,va,c in ((0,0,Gtk.Align.START,Gtk.Align.START,"qr-tl"),
+                                  (1,0,Gtk.Align.END,Gtk.Align.START,"qr-tr"),
+                                  (0,1,Gtk.Align.START,Gtk.Align.END,"qr-bl"),
+                                  (1,1,Gtk.Align.END,Gtk.Align.END,"qr-br")):
+            corner=style(Gtk.Box(),"qr-corner",c)
+            corner.set_size_request(28,28)
+            corner.set_halign(ha); corner.set_valign(va)
+            self.guide.attach(corner,col,row,1,1)
+        self.overlay.add_overlay(self.guide)
+        self.overlay.set_overlay_pass_through(self.guide,True)
+
+        self.badge=style(Gtk.Label(label="Rear camera"),"qr-camera-badge")
+        self.badge.set_halign(Gtk.Align.START); self.badge.set_valign(Gtk.Align.START)
+        self.badge.set_margin_start(12); self.badge.set_margin_top(12)
+        self.overlay.add_overlay(self.badge)
+        self.overlay.set_overlay_pass_through(self.badge,True)
+
+        self.preview_message=style(Gtk.Label(label="Camera starting…"),"qr-preview-label")
+        self.preview_message.set_halign(Gtk.Align.CENTER); self.preview_message.set_valign(Gtk.Align.CENTER)
+        self.preview_message.set_line_wrap(True); self.preview_message.set_max_width_chars(38)
+        self.overlay.add_overlay(self.preview_message)
+        self.overlay.set_overlay_pass_through(self.preview_message,True)
+
+        tools=Gtk.Box(spacing=8,homogeneous=True)
+        outer.pack_start(tools,False,False,0)
+        self.swap=button("Front camera","camera-photo-symbolic",self.swap_camera,"Switch camera")
+        self.pause=button("Pause","media-playback-pause-symbolic",self.toggle_pause,"Pause or resume the camera")
+        self.file_btn=button("Open image","document-open-symbolic",self.open_image,"Scan a saved image (Ctrl+O)")
+        for w in (self.swap,self.pause,self.file_btn): tools.pack_start(w,True,True,0)
+
+        card=style(Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=7),"qr-result")
+        outer.pack_start(card,False,False,0)
+        heading=Gtk.Box(spacing=8)
+        card.pack_start(heading,False,False,0)
+        self.result_icon=Gtk.Image.new_from_icon_name("view-barcode-qr-symbolic",Gtk.IconSize.BUTTON)
+        heading.pack_start(self.result_icon,False,False,0)
+        self.result_title=label("Waiting for a code","qr-result-title")
+        heading.pack_start(self.result_title,True,True,0)
+        self.result_value=label("The decoded text or link will appear here.","qr-muted")
+        self.result_value.set_selectable(True)
+        self.result_value.set_line_wrap(True)
+        self.result_value.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        self.result_value.set_max_width_chars(68)
+        self.result_value.set_lines(4)
+        self.result_value.set_ellipsize(Pango.EllipsizeMode.END)
+        card.pack_start(self.result_value,False,False,0)
+        self.status=label("Camera stays local. Links never open automatically.","qr-muted","qr-small")
+        self.status.set_line_wrap(True)
+        outer.pack_start(self.status,False,False,0)
+
+        actions=Gtk.Box(spacing=8,homogeneous=True)
+        outer.pack_start(actions,False,False,0)
+        self.copy=button("Copy","edit-copy-symbolic",self.copy_result,"Copy the complete result (Ctrl+C)")
+        self.open=button("Open link","internet-web-browser-symbolic",self.open_result,"Open the detected website")
+        self.again=button("Scan again","view-refresh-symbolic",lambda *_:self.start(),"Start a fresh scan (Ctrl+R)")
+        style(self.again,"suggested-action")
+        for w in (self.copy,self.open,self.again): actions.pack_start(w,True,True,0)
+        self.refresh()
+
+    def refresh(self):
+        scanning=self.mode in ("starting","scanning")
+        self.guide.set_visible(self.mode=="scanning")
+        self.preview_message.set_visible(self.frame is None)
+        self.badge.set_label(self.camera.capitalize()+" camera" if self.mode!="file" else "Image file")
+        self.swap.caption.set_text("Front camera" if self.camera=="rear" else "Rear camera")
+        self.pause.caption.set_text("Pause" if scanning else "Resume")
+        self.pause.set_sensitive(self.mode!="loading")
+        self.swap.set_sensitive(self.mode!="loading")
+        self.copy.set_sensitive(bool(self.result))
+        self.open.set_sensitive(web_link(self.result))
+        self.history_btn.set_sensitive(bool(self.history))
+        self.history_btn.caption.set_text("History"+(" ("+str(len(self.history))+")" if self.history else ""))
+        self.state.set_label({"idle":"Ready","starting":"Starting","scanning":"Scanning","paused":"Paused","found":"Detected","file":"Image","loading":"Reading","error":"Unavailable"}.get(self.mode,"Ready"))
+        ctx=self.state.get_style_context()
+        if self.mode=="found": ctx.add_class("qr-success")
+        else: ctx.remove_class("qr-success")
+
+    def on_resize(self,*_):
+        if self.frame is not None: self.render_frame()
+        w=self.overlay.get_allocated_width(); h=self.overlay.get_allocated_height()
+        side=max(100,min(235,int(min(w,h)*0.63)))
+        self.guide.set_size_request(side,side)
+
+    def render_frame(self):
+        if self.frame is None: return
+        w=max(1,self.overlay.get_allocated_width())
+        h=max(1,self.overlay.get_allocated_height())
+        if w<10 or h<10: return
+        factor=min(1.0,w/self.frame.get_width(),h/self.frame.get_height())
+        tw=max(1,int(self.frame.get_width()*factor))
+        th=max(1,int(self.frame.get_height()*factor))
+        self.preview.set_from_pixbuf(self.frame.scale_simple(tw,th,GdkPixbuf.InterpType.BILINEAR))
+
+    def reset_result(self):
+        self.result=""
+        self.result_title.set_text("Waiting for a code")
+        self.result_value.set_text("The decoded text or link will appear here.")
+        self.result_value.get_style_context().add_class("qr-muted")
+        self.result_icon.set_from_icon_name("view-barcode-qr-symbolic",Gtk.IconSize.BUTTON)
+
+    def start(self):
+        if self.closed: return False
+        if not active_local_wayland_session():
+            self.camera_error("Camera access is limited to the active local Wayland session.")
+            return False
+        self.request+=1
+        self.stop()
+        self.frame=None
+        self.preview.clear()
+        self.reset_result()
+        self.mode="starting"
+        self.preview_message.set_text("Starting "+self.camera+" camera…")
+        self.status.set_text("Keep the code in view and hold the camera steady.")
+        self.refresh()
+        try:
+            self.pipeline=Gst.parse_launch("libcamerasrc name=cam ! video/x-raw,width=1280,height=720 ! videoconvert ! video/x-raw,format=I420 ! zbar name=decoder cache=true ! videoconvert ! videoscale ! video/x-raw,format=RGB,width=640,height=360 ! appsink name=preview max-buffers=1 drop=true sync=false")
+            self.pipeline.get_by_name("cam").set_property("camera-name",chr(92)+CAMERAS[self.camera])
+            self.sink=self.pipeline.get_by_name("preview")
+            self.bus=self.pipeline.get_bus()
+            self.bus.add_signal_watch()
+            self.bus_handler=self.bus.connect("message",self.on_message)
+            self.started_at=time.monotonic()
+            if self.pipeline.set_state(Gst.State.PLAYING)==Gst.StateChangeReturn.FAILURE:
+                raise RuntimeError("Unable to start camera.")
+        except Exception as e:
+            self.camera_error(str(e))
+        return False
+
+    def camera_error(self,message):
+        self.stop()
+        self.mode="error"
+        self.preview_message.set_text("Camera unavailable")
+        self.status.set_text(message+" — try Scan again or switch camera.")
+        self.refresh()
+
+    def update_preview(self):
+        if self.closed: return False
+        if self.pipeline:
+            try:
+                sample=self.sink.emit("try-pull-sample",0)
+                if sample:
+                    buf=sample.get_buffer()
+                    info=GstVideo.VideoInfo.new_from_caps(sample.get_caps())
+                    ok,m=buf.map(Gst.MapFlags.READ)
+                    if ok:
+                        try:
+                            self.frame=GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(bytes(m.data)),GdkPixbuf.Colorspace.RGB,False,8,info.width,info.height,info.stride[0])
+                        finally: buf.unmap(m)
+                        self.render_frame()
+                        if self.mode=="starting":
+                            self.mode="scanning"
+                            self.refresh()
+                elif self.mode=="starting" and time.monotonic()-self.started_at>12:
+                    self.camera_error("No camera frames received.")
+            except Exception as e:
+                self.camera_error(str(e))
+        return True
+
+    def on_message(self,bus,msg):
+        if not self.pipeline or bus!=self.bus: return
+        if msg.type==Gst.MessageType.ERROR:
+            err,_=msg.parse_error()
+            self.camera_error(err.message)
+        elif msg.type==Gst.MessageType.ELEMENT:
+            s=msg.get_structure()
+            if s and s.get_name()=="barcode" and s.get_string("type")=="QR-Code":
+                value=s.get_string("symbol")
+                if value: self.accept(value)
+
+    def accept(self,value,record=True):
+        self.stop()
+        self.result=value
+        if record:
+            self.history=[v for v in self.history if v!=value]
+            self.history.insert(0,value)
+            del self.history[30:]
+        self.mode="found"
+        self.result_title.set_text("Website detected" if web_link(value) else "QR code detected")
+        self.result_value.get_style_context().remove_class("qr-muted")
+        self.result_value.set_text(value)
+        self.result_icon.set_from_icon_name("emblem-ok-symbolic",Gtk.IconSize.BUTTON)
+        self.preview_message.set_text("Code detected")
+        self.status.set_text("Camera stopped. Copy the result or start another scan.")
+        self.refresh()
+
+    def swap_camera(self,*_):
+        self.camera="front" if self.camera=="rear" else "rear"
+        self.start()
+
+    def toggle_pause(self,*_):
+        if self.mode in ("starting","scanning"):
+            self.stop()
+            self.mode="paused"
+            self.frame=None; self.preview.clear()
+            self.preview_message.set_text("Camera paused")
+            self.status.set_text("Camera is off. Resume when you are ready.")
+            self.refresh()
+        else: self.start()
+
+    def copy_result(self,*_):
+        if not self.result: return
+        cb=Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+        cb.set_text(self.result,-1); cb.store()
+        self.status.set_text("Copied to clipboard.")
+
+    def open_result(self,*_):
+        if web_link(self.result):
+            subprocess.Popen(["/usr/bin/xdg-open",self.result],start_new_session=True)
+
+    def open_image(self,*_):
+        dialog=Gtk.FileChooserDialog(title="Scan QR code from image",parent=self.win,action=Gtk.FileChooserAction.OPEN)
+        dialog.add_buttons("_Cancel",Gtk.ResponseType.CANCEL,"_Open",Gtk.ResponseType.OK)
+        f=Gtk.FileFilter(); f.set_name("Images"); f.add_mime_type("image/*"); dialog.add_filter(f)
+        response=dialog.run()
+        path=dialog.get_filename() if response==Gtk.ResponseType.OK else None
+        dialog.destroy()
+        if not path: return
+        self.request+=1; token=self.request
+        self.stop(); self.reset_result()
+        self.frame=None; self.preview.clear(); self.mode="loading"
+        self.preview_message.set_text("Reading image…")
+        self.status.set_text("Looking for QR codes in the selected image.")
+        self.refresh()
+        def worker():
+            try: values=decode_image(path); error=None
+            except Exception as e: values=[]; error=str(e)
+            GLib.idle_add(self.image_done,token,path,values,error)
+        threading.Thread(target=worker,daemon=True).start()
+
+    def image_done(self,token,path,values,error):
+        if self.closed or token!=self.request: return False
+        try:
+            self.frame=GdkPixbuf.Pixbuf.new_from_file_at_scale(path,1280,720,True)
+            self.render_frame()
+        except Exception: pass
+        self.mode="file"
+        if values:
+            for v in reversed(values):
+                self.history=[x for x in self.history if x!=v]; self.history.insert(0,v)
+            del self.history[30:]
+            self.accept(values[0],record=False)
+            self.badge.set_label("Image file")
+            if len(values)>1: self.status.set_text(str(len(values))+" codes found. Other results are in History.")
+        else:
+            self.preview_message.set_text("No QR code found")
+            self.status.set_text(error or "No QR code found. Try a sharper image or scan again.")
+            self.refresh()
+        return False
+
+    def show_history(self,*_):
+        dialog=Gtk.Dialog(title="Scan history",transient_for=self.win,modal=True)
+        dialog.set_default_size(480,380)
+        dialog.add_button("Clear history",100)
+        dialog.add_button("Close",Gtk.ResponseType.CLOSE)
+        area=dialog.get_content_area(); area.set_border_width(12); area.set_spacing(8)
+        area.pack_start(label("Only kept until you close the scanner.","qr-muted"),False,False,0)
+        sc=Gtk.ScrolledWindow(); sc.set_policy(Gtk.PolicyType.NEVER,Gtk.PolicyType.AUTOMATIC)
+        area.pack_start(sc,True,True,0)
+        rows=Gtk.ListBox(); rows.set_selection_mode(Gtk.SelectionMode.NONE)
+        sc.add(rows)
+        for value in self.history:
+            row=Gtk.ListBoxRow()
+            box=Gtk.Box(spacing=8); box.set_border_width(8)
+            row.add(box)
+            txt=label(value); txt.set_ellipsize(Pango.EllipsizeMode.END); txt.set_max_width_chars(45)
+            txt.set_tooltip_text(value)
+            box.pack_start(txt,True,True,0)
+            b=button("Use","go-next-symbolic",lambda _,v=value:(self.accept(v,record=False),dialog.response(Gtk.ResponseType.CLOSE)))
+            box.pack_end(b,False,False,0); rows.add(row)
+        dialog.show_all()
+        response=dialog.run()
+        if response==100:
+            self.history.clear(); self.refresh()
+        dialog.destroy()
+
+    def on_key(self,_,event):
+        ctrl=bool(event.state & Gdk.ModifierType.CONTROL_MASK)
+        key=Gdk.keyval_name(event.keyval).lower()
+        if ctrl and key=="o": self.open_image()
+        elif ctrl and key=="r": self.start()
+        elif ctrl and key=="c" and self.result: self.copy_result()
+        elif key=="escape": self.win.close()
+        else: return False
+        return True
+
+    def stop(self):
+        if self.pipeline:
+            p=self.pipeline; self.pipeline=None
+            if self.bus is not None:
+                if self.bus_handler is not None: self.bus.disconnect(self.bus_handler)
+                self.bus.remove_signal_watch()
+            self.bus=None; self.bus_handler=None
+            p.set_state(Gst.State.NULL)
+
+    def close(self,*_):
+        self.closed=True; self.request+=1
+        if self.preview_timer: GLib.source_remove(self.preview_timer); self.preview_timer=0
+        self.stop()
+        return False
+
+def GioFlags(test):
+    from gi.repository import Gio
+    return Gio.ApplicationFlags.NON_UNIQUE if test else Gio.ApplicationFlags.FLAGS_NONE
+
+def self_test():
+    import tempfile
+    app=Scanner(test=True)
+    app.register(None); app.build()
+    app.accept("https://example.com/qr?x=1&y=2")
+    assert app.open.get_sensitive() and app.copy.get_sensitive()
+    app.accept("plain text")
+    assert not app.open.get_sensitive() and app.copy.get_sensitive()
+    assert len(app.history)==2
+    app.accept("plain text"); assert len(app.history)==2
+    with tempfile.TemporaryDirectory() as d:
+        path=Path(d)/"qr.png"
+        subprocess.run(["qrencode","-o",str(path),"https://example.com/qr?x=1&y=2"],check=True)
+        assert decode_image(path)==["https://example.com/qr?x=1&y=2"]
+    app.win.destroy()
+    print("UI, result actions, duplicate history and image decoder tests passed.")
+
+if __name__=="__main__":
+    if "--self-test" in sys.argv: self_test()
+    else: Scanner().run(sys.argv)

@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $EUID -eq 0 ]] || exit 1
+mountpoint -q /boot || { echo 'Surface GPU: /boot is not mounted; cannot safely disable RTD3.' >&2; exit 1; }
+exec 9>/run/surface-dtx-gpu.lock
+flock -w 15 9
+# Block hot-unplug/reload on the old running kernel until the next boot.
+if grep -q 'nvidia.NVreg_DynamicPowerManagement=0x02' /proc/cmdline; then
+    touch /run/surface-gpu-update-reboot-required
+fi
+shopt -s nullglob
+for entry in /boot/loader/entries/*.conf; do
+    if grep -q 'nvidia.NVreg_DynamicPowerManagement=0x02' "$entry"; then
+        sed -i -E 's/(^|[[:space:]])nvidia\.NVreg_DynamicPowerManagement=0x02([[:space:]]|$)/\1\2/g' "$entry"
+        echo "Surface GPU: disabled experimental RTD3 in $entry"
+    fi
+done
+# Never boot an old experimental image with a subsequently replaced kernel.
+if [[ -f /boot/loader/entries/surface-rtd3-test.conf ]]; then
+    rm -f /boot/loader/entries/surface-rtd3-test.conf
+fi
+bootctl set-oneshot ''
+bootctl set-default linux-surface.conf
+echo 'Surface GPU: safe power policy restored for the next boot. Reboot after the update; RTD3 must be revalidated.'

@@ -1,0 +1,31 @@
+#!/bin/bash
+set -euo pipefail
+[[ $EUID -eq 0 && $# == 1 ]] || exit 1
+[[ ${PKEXEC_UID:-} =~ ^[0-9]+$ ]] || exit 1
+session=$(/usr/bin/loginctl show-seat seat0 -p ActiveSession --value 2>/dev/null || :)
+[[ -n $session ]] || exit 1
+active_uid=$(/usr/bin/loginctl show-session "$session" -p User --value 2>/dev/null || :)
+active=$(/usr/bin/loginctl show-session "$session" -p Active --value 2>/dev/null || :)
+remote=$(/usr/bin/loginctl show-session "$session" -p Remote --value 2>/dev/null || :)
+seat=$(/usr/bin/loginctl show-session "$session" -p Seat --value 2>/dev/null || :)
+[[ $PKEXEC_UID == "$active_uid" && $active == yes && $remote == no && $seat == seat0 ]] || exit 1
+case "$1" in block|unblock) ;; *) exit 1;; esac
+exec 9>/run/surface-dtx-gpu.lock
+flock -w 5 9
+if [[ $1 == block && ! -e /run/surface-gpu-blocked ]]; then
+    shopt -s nullglob
+    nodes=()
+    for node in /dev/nvidia* /dev/dri/by-path/pci-0000:02:00.0-*; do [[ -c $node ]] && nodes+=("$node"); done
+    if ((${#nodes[@]})); then
+        set +e
+        result=$(/usr/bin/fuser "${nodes[@]}" 2>&1)
+        status=$?
+        set -e
+        if [[ $status == 0 ]]; then echo "Close or restart NVIDIA applications on Intel first: $result" >&2; exit 1; fi
+        if [[ $status != 1 || -n $result ]]; then echo "GPU client check failed: $result" >&2; exit 1; fi
+    fi
+fi
+if [[ $1 == block ]]; then
+    /usr/bin/systemctl start "surface-gpu-block-cleanup@${PKEXEC_UID}.service"
+fi
+exec /usr/local/libexec/surface-gpu-device-block "$1"

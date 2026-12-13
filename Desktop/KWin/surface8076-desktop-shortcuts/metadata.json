@@ -1,0 +1,14 @@
+{
+  "KPackageStructure": "KWin/Script",
+  "KPlugin": {
+    "Id": "surface8076-desktop-shortcuts",
+    "Name": "Virtual Desktop Shortcuts",
+    "Description": "Create a virtual desktop and switch to it, or remove the current desktop",
+    "Icon": "preferences-desktop-virtual",
+    "Version": "1.0",
+    "EnabledByDefault": false,
+    "License": "MIT"
+  },
+  "X-Plasma-API": "javascript",
+  "X-Plasma-MainScript": "code/main.js"
+}

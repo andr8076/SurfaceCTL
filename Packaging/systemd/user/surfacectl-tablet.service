@@ -1,0 +1,17 @@
+[Unit]
+Description=SurfaceCTL adaptive tablet layout
+After=plasma-plasmashell.service
+PartOf=graphical-session.target
+ConditionEnvironment=WAYLAND_DISPLAY
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -u /usr/lib/surfacectl/tablet/layout.py
+ExecStopPost=-/usr/bin/python3 /usr/lib/surfacectl/tablet/layout.py --restore
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+UMask=0077
+
+[Install]
+WantedBy=graphical-session.target

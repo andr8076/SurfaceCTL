@@ -1,0 +1,16 @@
+[Unit]
+Description=SurfaceCTL background policy
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+WorkingDirectory=/usr/lib/surfacectl/power
+ExecStart=/usr/bin/python3 -u /usr/lib/surfacectl/power/daemon.py
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=graphical-session.target

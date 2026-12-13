@@ -1,0 +1,7 @@
+[Unit]
+Description=Apply desktop appearance after JW Library opens
+[Timer]
+OnActiveSec=1s
+AccuracySec=250ms
+RemainAfterElapse=no
+Unit=jw-library-immersive.service

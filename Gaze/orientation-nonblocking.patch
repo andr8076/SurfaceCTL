@@ -1,0 +1,119 @@
+diff --git a/crates/gazed/src/daemon/verify.rs b/crates/gazed/src/daemon/verify.rs
+index 0066eb7..0b96b96 100644
+--- a/crates/gazed/src/daemon/verify.rs
++++ b/crates/gazed/src/daemon/verify.rs
+@@ -825,7 +825,7 @@ impl AuthDaemon {
+                     }
+                 }
+ 
+-                let orientation_watch = OrientationWatch::start(config.cameras.auto_rotate).await;
++                let orientation_watch = OrientationWatch::start_nonblocking(config.cameras.auto_rotate);
+                 let orientation = orientation_watch.as_ref().map(OrientationWatch::handle);
+ 
+                 info!(
+diff --git a/crates/gazed/src/orientation.rs b/crates/gazed/src/orientation.rs
+index 6efa622..9e1b51c 100644
+--- a/crates/gazed/src/orientation.rs
++++ b/crates/gazed/src/orientation.rs
+@@ -59,22 +59,64 @@ impl OrientationWatch {
+ 
+         let handle = OrientationHandle::default();
+         let watched = handle.clone();
+-        let task = tokio::spawn(async move {
+-            let mut changes = proxy.receive_accelerometer_orientation_changed().await;
+-            if let Ok(value) = proxy.accelerometer_orientation().await {
++        let task = tokio::spawn(Self::watch(proxy, watched));
++        Some(Self { handle, task })
++    }
++
++    /// Verification can start its camera while the orientation sensor wakes.
++    /// Until the sensor responds, the existing FaceChecker rotation-search
++    /// fallback uses the undefined orientation handle. No auth checks change.
++    pub fn start_nonblocking(enabled: bool) -> Option<Self> {
++        if !enabled || ACCELEROMETER_MISSING.load(Ordering::Relaxed) {
++            return None;
++        }
++        Some(Self::spawn_watch(|watched| async move {
++            // The camera is already opening, so allow slower sensors to
++            // respond rather than dropping rotation support after 500 ms.
++            let proxy = match tokio::time::timeout(Duration::from_secs(2), claim()).await {
++                Ok(Ok(Some(proxy))) => proxy,
++                Ok(Ok(None)) => {
++                    ACCELEROMETER_MISSING.store(true, Ordering::Relaxed);
++                    debug!("No accelerometer; using camera rotation search");
++                    return;
++                }
++                Ok(Err(err)) => {
++                    debug!("Orientation sensor unavailable: {err}");
++                    return;
++                }
++                Err(_) => {
++                    debug!("Orientation sensor did not answer in time");
++                    return;
++                }
++            };
++            Self::watch(proxy, watched).await;
++        }))
++    }
++
++    fn spawn_watch<F, Fut>(watch: F) -> Self
++    where
++        F: FnOnce(OrientationHandle) -> Fut,
++        Fut: std::future::Future<Output = ()> + Send + 'static,
++    {
++        let handle = OrientationHandle::default();
++        let task = tokio::spawn(watch(handle.clone()));
++        Self { handle, task }
++    }
++
++    async fn watch(proxy: SensorsProxy<'static>, watched: OrientationHandle) {
++        let mut changes = proxy.receive_accelerometer_orientation_changed().await;
++        if let Ok(value) = proxy.accelerometer_orientation().await {
++            let orientation = DeviceOrientation::from_sensor(&value);
++            info!(?orientation, "Device orientation");
++            watched.set(orientation);
++        }
++        while let Some(change) = changes.next().await {
++            if let Ok(value) = change.get().await {
+                 let orientation = DeviceOrientation::from_sensor(&value);
+-                info!(?orientation, "Device orientation");
++                debug!(?orientation, "Device orientation changed");
+                 watched.set(orientation);
+             }
+-            while let Some(change) = changes.next().await {
+-                if let Ok(value) = change.get().await {
+-                    let orientation = DeviceOrientation::from_sensor(&value);
+-                    debug!(?orientation, "Device orientation changed");
+-                    watched.set(orientation);
+-                }
+-            }
+-        });
+-        Some(Self { handle, task })
++        }
+     }
+ 
+     pub fn handle(&self) -> OrientationHandle {
+@@ -102,6 +144,23 @@ async fn claim() -> zbus::Result<Option<SensorsProxy<'static>>> {
+ mod tests {
+     use super::*;
+ 
++    #[tokio::test(flavor = "current_thread")]
++    async fn verification_orientation_starts_without_waiting_for_sensor() {
++        assert!(OrientationWatch::start_nonblocking(false).is_none());
++        let (send, receive) = tokio::sync::oneshot::channel();
++        let (ready, observed) = tokio::sync::oneshot::channel();
++        let watch = OrientationWatch::spawn_watch(|handle| async move {
++            receive.await.unwrap();
++            handle.set(DeviceOrientation::LeftUp);
++            ready.send(()).unwrap();
++        });
++        assert_eq!(watch.handle().get(), DeviceOrientation::Undefined);
++        assert!(!watch.task.is_finished());
++        send.send(()).unwrap();
++        observed.await.unwrap();
++        assert_eq!(watch.handle().get(), DeviceOrientation::LeftUp);
++    }
++
+     #[tokio::test]
+     async fn a_missing_accelerometer_is_not_asked_for_again_until_resume() {
+         ACCELEROMETER_MISSING.store(true, Ordering::Relaxed);

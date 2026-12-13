@@ -1,0 +1,1 @@
+{"KPackageStructure":"KWin/Script","KPlugin":{"Id":"jw-library-lifecycle","Name":"JW Library window integration","Description":"Windowed launch and Android shutdown when JW Library closes","Version":"1.0","EnabledByDefault":false,"License":"MIT"},"X-Plasma-API":"javascript","X-Plasma-MainScript":"code/main.js"}

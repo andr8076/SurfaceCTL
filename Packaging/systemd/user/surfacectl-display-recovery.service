@@ -1,0 +1,16 @@
+[Unit]
+Description=SurfaceCTL dynamic display hotplug recovery
+After=plasma-kwin_wayland.service
+PartOf=graphical-session.target
+ConditionEnvironment=WAYLAND_DISPLAY
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/lib/surfacectl/display-recovery/watch.py
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+Nice=5
+
+[Install]
+WantedBy=graphical-session.target

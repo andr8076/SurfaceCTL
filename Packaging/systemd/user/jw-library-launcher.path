@@ -1,0 +1,7 @@
+[Unit]
+Description=Preserve JW Library launcher after Android updates
+[Path]
+PathChanged=%h/.local/share/applications/waydroid.org.jw.jwlibrary.mobile.desktop
+Unit=jw-library-launcher.service
+[Install]
+WantedBy=default.target

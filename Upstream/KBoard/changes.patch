@@ -1,0 +1,481 @@
+diff --git a/src/config/kboardsettings.kcfg b/src/config/kboardsettings.kcfg
+index c17a942..b97088d 100644
+--- a/src/config/kboardsettings.kcfg
++++ b/src/config/kboardsettings.kcfg
+@@ -4,6 +4,7 @@
+       xsi:schemaLocation="http://www.kde.org/standards/kcfg/1.0 http://www.kde.org/standards/kcfg/1.0/kcfg.xsd">
+     <kcfgfile name="kboardrc"/>
+     <group name="Look">
++        <entry name="widthLandscape" type="Double"><default>0.70</default><min>0.50</min><max>1.0</max></entry>
+         <entry name="heightLandscape" type="Double"><default>0.36</default><min>0.2</min><max>0.6</max></entry>
+         <entry name="heightPortrait" type="Double"><default>0.3</default><min>0.15</min><max>0.5</max></entry>
+         <entry name="keyStyle" type="Enum">
+diff --git a/src/keyboard/qml/Main.qml b/src/keyboard/qml/Main.qml
+index 7958028..062ff2a 100644
+--- a/src/keyboard/qml/Main.qml
++++ b/src/keyboard/qml/Main.qml
+@@ -56,7 +56,7 @@ PanelWindow {
+             present()
+     }
+ 
+-    width: screenWidth
++    width: Math.round(screenWidth * (portrait || Settings.splitMode === 1 ? 1 : Settings.widthLandscape))
+     height: Math.ceil(keyboard.height)
+     visible: false
+     onShownChanged: KeyboardService.visible = shown
+diff --git a/src/settings/catalog/index.json b/src/settings/catalog/index.json
+index e892b61..bb650b8 100644
+--- a/src/settings/catalog/index.json
++++ b/src/settings/catalog/index.json
+@@ -93,6 +93,15 @@
+         }
+     ],
+     "entries": [
++        {
++            "page": "look",
++            "section": "Size",
++            "label": "Width in landscape",
++            "settings": [
++                "widthLandscape"
++            ],
++            "keywords": "width narrow compact centered landscape wide keyboard size percent"
++        },
+         {
+             "page": "look",
+             "section": "Size",
+diff --git a/src/settings/qml/pages/look/LookPage.qml b/src/settings/qml/pages/look/LookPage.qml
+index 57d7b2b..aa2ab6c 100644
+--- a/src/settings/qml/pages/look/LookPage.qml
++++ b/src/settings/qml/pages/look/LookPage.qml
+@@ -13,6 +13,18 @@ SettingsPage {
+     Section {
+         title: "Size"
+ 
++        SliderRow {
++            label: "Width in landscape"
++            description: "Center the keyboard without stretching it across the whole screen. Split mode stays full width."
++            iconName: "distribute-horizontal-x"
++            setting: "widthLandscape"
++            from: 0.50
++            to: 1.0
++            stepSize: 0.01
++            displayFactor: 100
++            unit: "%"
++        }
++
+         SliderRow {
+             label: "Height in landscape"
+             description: "How much of a landscape screen the keyboard covers"
+diff --git a/src/settings/qml/pages/look/LookPreview.qml b/src/settings/qml/pages/look/LookPreview.qml
+index 3757a06..c495c7a 100644
+--- a/src/settings/qml/pages/look/LookPreview.qml
++++ b/src/settings/qml/pages/look/LookPreview.qml
+@@ -27,6 +27,7 @@ RowLayout {
+     component DockedScreen: ScreenFrame {
+         id: screen
+         property real share
++        property real widthShare: 1
+         Layout.fillHeight: true
+         Layout.preferredWidth: height * aspect
+         accent: preview.accent
+@@ -36,7 +37,8 @@ RowLayout {
+ 
+         MiniKeyboard {
+             anchors.bottom: parent.bottom
+-            width: parent.width
++            anchors.horizontalCenter: parent.horizontalCenter
++            width: parent.width * screen.widthShare
+             height: parent.height * screen.share
+             metric: Math.max(0.25, parent.width / 560) * (screen.aspect < 1 ? 1.6 : 1)
+             backdrop: screen.wallpaper
+@@ -51,6 +53,7 @@ RowLayout {
+     DockedScreen {
+         aspect: 16 / 10
+         share: Settings.heightLandscape
++        widthShare: Settings.splitMode === 1 ? 1 : Settings.widthLandscape
+     }
+ 
+     Item {
+diff --git a/data/layouts/dk.json b/data/layouts/dk.json
+new file mode 100644
+index 0000000..030200e
+--- /dev/null
++++ b/data/layouts/dk.json
+@@ -0,0 +1,377 @@
++{
++  "id": "dk",
++  "kind": "letters",
++  "name": "Dansk",
++  "shortName": "DA",
++  "language": "da_DK",
++  "locale": "da_DK",
++  "currency": "kr",
++  "columns": 11,
++  "letters": [
++    {
++      "keys": [
++        {
++          "label": "q",
++          "hint": "1",
++          "longPress": [
++            "1"
++          ]
++        },
++        {
++          "label": "w",
++          "hint": "2",
++          "longPress": [
++            "2"
++          ]
++        },
++        {
++          "label": "e",
++          "hint": "3",
++          "longPress": [
++            "3",
++            "è",
++            "é",
++            "ê",
++            "ë",
++            "ē",
++            "ė",
++            "ę"
++          ]
++        },
++        {
++          "label": "r",
++          "hint": "4",
++          "longPress": [
++            "4",
++            "ř"
++          ]
++        },
++        {
++          "label": "t",
++          "hint": "5",
++          "longPress": [
++            "5",
++            "ť",
++            "þ"
++          ]
++        },
++        {
++          "label": "y",
++          "hint": "6",
++          "longPress": [
++            "6",
++            "ÿ",
++            "ý"
++          ]
++        },
++        {
++          "label": "u",
++          "hint": "7",
++          "longPress": [
++            "7",
++            "û",
++            "ü",
++            "ù",
++            "ú",
++            "ū"
++          ]
++        },
++        {
++          "label": "i",
++          "hint": "8",
++          "longPress": [
++            "8",
++            "î",
++            "ï",
++            "í",
++            "ī",
++            "į",
++            "ì"
++          ]
++        },
++        {
++          "label": "o",
++          "hint": "9",
++          "longPress": [
++            "9",
++            "ô",
++            "ö",
++            "ò",
++            "ó",
++            "œ",
++            "ø",
++            "ō",
++            "õ"
++          ]
++        },
++        {
++          "label": "p",
++          "hint": "0",
++          "longPress": [
++            "0"
++          ]
++        },
++        {
++          "label": "å",
++          "longPress": [
++            "ä",
++            "á"
++          ]
++        }
++      ]
++    },
++    {
++      "keys": [
++        {
++          "label": "a",
++          "hint": "@",
++          "longPress": [
++            "@",
++            "à",
++            "á",
++            "â",
++            "ä",
++            "æ",
++            "ã",
++            "å",
++            "ā"
++          ]
++        },
++        {
++          "label": "s",
++          "hint": "#",
++          "longPress": [
++            "#",
++            "ß",
++            "ś",
++            "š",
++            "ş"
++          ]
++        },
++        {
++          "label": "d",
++          "hint": "$",
++          "longPress": [
++            "$",
++            "ď",
++            "ð"
++          ]
++        },
++        {
++          "label": "f",
++          "hint": "%",
++          "longPress": [
++            "%"
++          ]
++        },
++        {
++          "label": "g",
++          "hint": "&",
++          "longPress": [
++            "&",
++            "ğ"
++          ]
++        },
++        {
++          "label": "h",
++          "hint": "-",
++          "longPress": [
++            "-"
++          ]
++        },
++        {
++          "label": "j",
++          "hint": "+",
++          "longPress": [
++            "+"
++          ]
++        },
++        {
++          "label": "k",
++          "hint": "(",
++          "longPress": [
++            "("
++          ]
++        },
++        {
++          "label": "l",
++          "hint": ")",
++          "longPress": [
++            ")",
++            "ł"
++          ]
++        },
++        {
++          "label": "æ",
++          "longPress": [
++            "ä"
++          ]
++        },
++        {
++          "label": "ø",
++          "longPress": [
++            "ö",
++            "œ"
++          ]
++        }
++      ]
++    },
++    {
++      "keys": [
++        {
++          "type": "shift",
++          "width": 2
++        },
++        {
++          "label": "z",
++          "hint": "*",
++          "longPress": [
++            "*",
++            "ž",
++            "ź",
++            "ż"
++          ]
++        },
++        {
++          "label": "x",
++          "hint": "\"",
++          "longPress": [
++            "\""
++          ]
++        },
++        {
++          "label": "c",
++          "hint": "'",
++          "longPress": [
++            "'",
++            "ç",
++            "ć",
++            "č"
++          ]
++        },
++        {
++          "label": "v",
++          "hint": ":",
++          "longPress": [
++            ":"
++          ]
++        },
++        {
++          "label": "b",
++          "hint": ";",
++          "longPress": [
++            ";"
++          ]
++        },
++        {
++          "label": "n",
++          "hint": "!",
++          "longPress": [
++            "!",
++            "ñ",
++            "ń",
++            "ň"
++          ]
++        },
++        {
++          "label": "m",
++          "hint": "?",
++          "longPress": [
++            "?"
++          ]
++        },
++        {
++          "type": "backspace",
++          "width": 2
++        }
++      ]
++    },
++    {
++      "include": "bottom"
++    }
++  ],
++  "rows": {
++    "numbers": {
++      "keys": [
++        {
++          "label": "1",
++          "shiftLabel": "!",
++          "longPress": [
++            "¹",
++            "½",
++            "⅓",
++            "¼",
++            "⅛"
++          ]
++        },
++        {
++          "label": "2",
++          "shiftLabel": "\"",
++          "longPress": [
++            "²",
++            "⅔"
++          ]
++        },
++        {
++          "label": "3",
++          "shiftLabel": "#",
++          "longPress": [
++            "³",
++            "¾",
++            "⅜"
++          ]
++        },
++        {
++          "label": "4",
++          "shiftLabel": "¤",
++          "longPress": [
++            "⁴",
++            "⅘"
++          ]
++        },
++        {
++          "label": "5",
++          "shiftLabel": "%",
++          "longPress": [
++            "⅝",
++            "⅚"
++          ]
++        },
++        {
++          "label": "6",
++          "shiftLabel": "&",
++          "longPress": [
++            "⅞"
++          ]
++        },
++        {
++          "label": "7",
++          "shiftLabel": "/",
++          "longPress": [
++            "⅞"
++          ]
++        },
++        {
++          "label": "8",
++          "shiftLabel": "(",
++          "longPress": []
++        },
++        {
++          "label": "9",
++          "shiftLabel": ")",
++          "longPress": []
++        },
++        {
++          "label": "0",
++          "shiftLabel": "=",
++          "longPress": [
++            "ⁿ",
++            "∅"
++          ]
++        }
++      ],
++      "height": 0.8,
++      "glide": false
++    }
++  }
++}

@@ -1,0 +1,293 @@
+diff --git a/QuickAuthDialog.cpp b/QuickAuthDialog.cpp
+index ca430b1..180833d 100644
+--- a/QuickAuthDialog.cpp
++++ b/QuickAuthDialog.cpp
+@@ -87,13 +87,20 @@ QString QuickAuthDialog::password() const
+ 
+ void QuickAuthDialog::showError(const QString &message)
+ {
++    resetFaceFeedback();
+     m_theDialog->setProperty("inlineMessageType", Error);
+     m_theDialog->setProperty("inlineMessageText", message);
+ }
+ 
+ void QuickAuthDialog::showInfo(const QString &message)
+ {
+-    m_theDialog->setProperty("inlineMessageType", Information);
++    // Only the existing PAM conversation can report a match. Never submit a response here.
++    const bool verified = message == QStringLiteral("Face Verified. Press Enter to confirm.");
++    const bool desktop = m_theDialog->metaObject()->indexOfProperty("faceVerified") >= 0;
++    if (desktop) {
++        m_theDialog->setProperty("faceVerified", verified);
++    }
++    m_theDialog->setProperty("inlineMessageType", desktop && verified ? Positive : Information);
+     m_theDialog->setProperty("inlineMessageText", message);
+ }
+ 
+@@ -102,8 +109,27 @@ PolkitQt1::Identity QuickAuthDialog::adminUserSelected() const
+     return PolkitQt1::Identity::fromString(m_theDialog->property("selectedIdentity").toString());
+ }
+ 
++void QuickAuthDialog::resetFaceFeedback()
++{
++    if (m_theDialog->metaObject()->indexOfProperty("faceVerified") >= 0) {
++        m_theDialog->setProperty("faceVerified", false);
++    }
++}
++
++bool QuickAuthDialog::showFaceSuccess()
++{
++    if (!m_theDialog->property("faceVerified").toBool() || !password().isEmpty()) {
++        return false;
++    }
++    m_theDialog->setProperty("authenticationGranted", true);
++    m_theDialog->setProperty("inlineMessageType", Positive);
++    m_theDialog->setProperty("inlineMessageText", i18n("Administrator authentication successful."));
++    return true;
++}
++
+ void QuickAuthDialog::authenticationFailure()
+ {
++    resetFaceFeedback();
+     QTimer::singleShot(0, m_theDialog, SLOT(authenticationFailure()));
+ }
+ 
+diff --git a/QuickAuthDialog.h b/QuickAuthDialog.h
+index 51a1e23..8e8c3b1 100644
+--- a/QuickAuthDialog.h
++++ b/QuickAuthDialog.h
+@@ -31,6 +31,8 @@ public:
+     void showError(const QString &message);
+     void showInfo(const QString &message);
+     void authenticationFailure();
++    void resetFaceFeedback();
++    bool showFaceSuccess();
+     void show();
+     void hide();
+     void request(const QString &request, bool echo);
+diff --git a/policykitlistener.cpp b/policykitlistener.cpp
+index 0fc8b51..946a834 100644
+--- a/policykitlistener.cpp
++++ b/policykitlistener.cpp
+@@ -23,6 +23,7 @@
+ #include "QuickAuthDialog.h"
+ #include "policykitlistener.h"
+ #include "polkit1authagentadaptor.h"
++#include <QTimer>
+ 
+ PolicyKitListener::PolicyKitListener(QObject *parent)
+     : Listener(parent)
+@@ -95,6 +96,12 @@ void PolicyKitListener::initiateAuthentication(const QString &actionId,
+         return;
+     }
+ 
++    if (m_successDialog) {
++        m_successDialog->hide();
++        m_successDialog->deleteLater();
++        m_successDialog.clear();
++    }
++    m_gainedAuthorization = false;
+     m_identities = identities;
+     m_cookie = cookie;
+     m_result = result;
+@@ -197,8 +204,21 @@ void PolicyKitListener::finishObtainPrivilege()
+     }
+ 
+     if (!m_dialog.isNull()) {
+-        m_dialog.data()->hide();
+-        m_dialog.data()->deleteLater();
++        auto *dialog = m_dialog.data();
++        // Keep only a visual acknowledgement after the real authentication completes.
++        // Disconnect the old dialog so closing it cannot cancel a later request.
++        if (m_gainedAuthorization && !m_wasCancelled && dialog->showFaceSuccess()) {
++            disconnect(dialog, nullptr, this, nullptr);
++            m_successDialog = dialog;
++            m_dialog.clear();
++            QTimer::singleShot(600, dialog, [dialog]() {
++                dialog->hide();
++                dialog->deleteLater();
++            });
++        } else {
++            dialog->hide();
++            dialog->deleteLater();
++        }
+     }
+ 
+     m_inProgress = false;
+@@ -276,6 +296,7 @@ void PolicyKitListener::dialogCanceled()
+ 
+ void PolicyKitListener::userSelected()
+ {
++    m_dialog.data()->resetFaceFeedback();
+     m_selectedUser = m_dialog.data()->adminUserSelected();
+     // If some user is selected we must destroy existing session
+     if (!m_session.isNull()) {
+diff --git a/policykitlistener.h b/policykitlistener.h
+index 339cf52..874f21b 100644
+--- a/policykitlistener.h
++++ b/policykitlistener.h
+@@ -50,6 +50,7 @@ public Q_SLOTS:
+ 
+ private:
+     QPointer<QuickAuthDialog> m_dialog;
++    QPointer<QuickAuthDialog> m_successDialog;
+     QPointer<Session> m_session = nullptr;
+     bool m_inProgress;
+     bool m_gainedAuthorization;
+diff --git a/qml/QuickAuthDialog.qml b/qml/QuickAuthDialog.qml
+index 9995625..71ce960 100644
+--- a/qml/QuickAuthDialog.qml
++++ b/qml/QuickAuthDialog.qml
+@@ -32,6 +32,27 @@ Kirigami.AbstractApplicationWindow {
+     property alias selectedIdentity: identitiesSwitchButton.currentValue
+ 
+     property bool waitingForAuthentication: false
++    property bool faceVerified: false
++    property bool authenticationGranted: false
++    property bool preferPassword: false
++    readonly property bool hidePassword: faceVerified && !preferPassword && passwordField.text.length === 0
++
++    onFaceVerifiedChanged: {
++        if (!faceVerified) preferPassword = false;
++    }
++
++    onHidePasswordChanged: {
++        if (active && !authenticationGranted) {
++            if (hidePassword) confirmButton.forceActiveFocus();
++            else passwordField.forceActiveFocus();
++        }
++    }
++
++    function focusAuthenticationControl() {
++        if (authenticationGranted) return;
++        if (hidePassword) confirmButton.forceActiveFocus();
++        else passwordField.forceActiveFocus();
++    }
+ 
+     // passed in by QuickAuthDialog.cpp
+     property string mainText
+@@ -48,6 +69,7 @@ Kirigami.AbstractApplicationWindow {
+     onSelectedIdentityChanged: userSelected()
+ 
+     onAccept: {
++        if (authenticationGranted) return;
+         waitingForAuthentication = true;
+         // disable password field while password is being checked
+         if (passwordField.text !== "") {
+@@ -57,6 +79,7 @@ Kirigami.AbstractApplicationWindow {
+ 
+     Shortcut {
+         sequence: StandardKey.Cancel
++        enabled: !root.authenticationGranted
+         onActivated: root.reject()
+     }
+ 
+@@ -91,15 +114,13 @@ Kirigami.AbstractApplicationWindow {
+ 
+     onActiveChanged: {
+         if (active) {
+-            // immediately focus on password field when window is focused
+-            passwordField.forceActiveFocus();
++            focusAuthenticationControl();
+         }
+     }
+ 
+     onVisibleChanged: {
+         if (visible) {
+-            // immediately focus on password field on load
+-            passwordField.forceActiveFocus();
++            focusAuthenticationControl();
+         } else {
+             // reject on close
+             root.reject();
+@@ -136,7 +157,7 @@ Kirigami.AbstractApplicationWindow {
+                 Layout.rightMargin: Kirigami.Units.gridUnit
+                 Layout.topMargin: Kirigami.Units.largeSpacing
+                 Layout.alignment: Qt.AlignTop
+-                source: "dialog-password"
++                source: root.faceVerified ? "dialog-ok-apply" : "dialog-password"
+                 implicitWidth: Kirigami.Units.iconSizes.huge
+                 implicitHeight: Kirigami.Units.iconSizes.huge
+             }
+@@ -167,14 +188,14 @@ Kirigami.AbstractApplicationWindow {
+ 
+                     SwitchButton {
+                         id: identitiesSwitchButton
+-                        visible: count > 1
++                        visible: count > 1 && !root.authenticationGranted
+                     }
+                 }
+ 
+                 Kirigami.InlineMessage {
+                     id: inlineMessage
+                     Layout.fillWidth: true
+-                    showCloseButton: true
++                    showCloseButton: !root.faceVerified && !root.authenticationGranted
+                     visible: text.length !== 0
+                 }
+ 
+@@ -182,12 +203,14 @@ Kirigami.AbstractApplicationWindow {
+                     id: passwordField
+                     Layout.fillWidth: true
+                     onAccepted: root.accept()
+-                    placeholderText: i18n("Password…")
++                    visible: !root.authenticationGranted && !root.hidePassword
++                    placeholderText: root.faceVerified ? i18n("Password (optional)…") : i18n("Password…")
+                 }
+ 
+                 RowLayout {
+                     id: passwordRow
+                     Layout.fillWidth: true
++                    visible: !root.authenticationGranted
+ 
+                     QQC2.Button {
+                         id: details
+@@ -197,13 +220,38 @@ Kirigami.AbstractApplicationWindow {
+                         checked: false
+                     }
+ 
++                    QQC2.Button {
++                        text: i18n("Use password")
++                        flat: true
++                        visible: root.hidePassword
++                        enabled: !root.waitingForAuthentication
++                        onClicked: {
++                            root.preferPassword = true;
++                            passwordField.forceActiveFocus();
++                        }
++                    }
++
+                     Item {
+                         Layout.fillWidth: true
+                     }
+ 
+                     // TODO: I'm not using a DialogButtonBox right now since there is weird extra padding right on the component, is there a way to fix that?
+                     QQC2.Button {
+-                        text: i18n("OK")
++                        id: confirmButton
++                        text: root.faceVerified && passwordField.text.length === 0 ? i18n("Confirm") : i18n("OK")
++                        enabled: !root.authenticationGranted && !(root.hidePassword && root.waitingForAuthentication)
++                        Keys.onReturnPressed: (event) => {
++                            if (enabled && root.hidePassword) {
++                                event.accepted = true;
++                                root.accept();
++                            }
++                        }
++                        Keys.onEnterPressed: (event) => {
++                            if (enabled && root.hidePassword) {
++                                event.accepted = true;
++                                root.accept();
++                            }
++                        }
+                         icon.name: "dialog-ok"
+                         onClicked: root.accept()
+                     }
+@@ -218,7 +266,7 @@ Kirigami.AbstractApplicationWindow {
+         }
+ 
+         Kirigami.FormLayout {
+-            visible: details.checked
++            visible: details.checked && !root.authenticationGranted
+             Layout.bottomMargin: Kirigami.Units.largeSpacing
+             QQC2.Label {
+                 Kirigami.FormData.label: i18n("Action:")

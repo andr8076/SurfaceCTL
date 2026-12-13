@@ -1,0 +1,16 @@
+[Unit]
+Description=Restore Surface battery firmware policy when no local user session is active
+After=systemd-logind.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B /usr/local/libexec/surfacectl-battery.py release-idle
+TimeoutStartSec=45
+RuntimeDirectory=surfacectl-battery
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=full
+UMask=0077

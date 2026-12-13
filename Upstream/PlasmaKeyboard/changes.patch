@@ -1,0 +1,34 @@
+diff --git a/packaging/PKGBUILD b/packaging/PKGBUILD
+index fcca060..176c719 100644
+--- a/packaging/PKGBUILD
++++ b/packaging/PKGBUILD
+@@ -1,7 +1,7 @@
+ # Maintainer: mops1k <https://github.com/mops1k>
+ pkgname=plasma-keyboard-custom
+ pkgver=6.7.90
+-pkgrel=3
++pkgrel=1
+ pkgdesc="Virtual keyboard for Qt based desktops (custom fork with gamepad support)"
+ arch=('x86_64')
+ url="https://github.com/mops1k/plasma-keyboard-custom"
+@@ -34,11 +34,10 @@ depends=(
+   'libplasma'
+   'libstdc++'
+   'libxkbcommon'
+-  'qt6-base>=6.9.1'
++  'qt6-base=6.12.1'
+   'qt6-declarative>=6.9.1'
+   'qt6-multimedia>=6.9.1'
+   'qt6-virtualkeyboard>=6.9.1'
+-  'qt6-wayland>=6.9.1'
+   'wayland'
+ )
+ makedepends=(
+@@ -48,7 +47,6 @@ makedepends=(
+   'ninja'
+   'plasma-wayland-protocols'
+   'pkgconf'
+-  'qt6-wayland'
+   'wayland-protocols'
+ )
+ # libhunspell is loaded while the application runs, so it stays optional: with

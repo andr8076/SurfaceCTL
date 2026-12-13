@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+import configparser, json, os, re, shlex, stat, subprocess, sys, time, urllib.parse, uuid
+from pathlib import Path
+import psutil
+home=Path.home(); config_home=Path(os.environ.get('XDG_CONFIG_HOME',str(home/'.config'))); cfg=config_home/'surface-gpu-control'; runtime=Path(os.environ.get('XDG_RUNTIME_DIR',f'/run/user/{os.getuid()}'))/'surface-gpu-control'
+blocked=Path('/run/surface-gpu-blocked'); helper=Path('/usr/lib/surfacectl/gpu/surface-gpu-device-control')
+steam_overrides=cfg/'steam-overrides'
+def out(**kw): print(json.dumps(kw),flush=True)
+def fail(msg): out(error=msg); sys.exit(0)
+def available():
+ if Path('/run/surface-gpu-recovery/reboot-required').exists():return False
+ p=Path('/sys/bus/pci/devices/0000:02:00.0')
+ try:return (p/'vendor').read_text().strip()=='0x10de' and (p/'device').read_text().strip()=='0x1f36' and (p/'driver').resolve().name=='nvidia'
+ except OSError:return False
+def recovery_status():
+ try:
+  d=json.loads(Path('/run/surface-gpu-recovery/status.json').read_text())
+  return d if isinstance(d,dict) else {}
+ except (OSError,ValueError):return {}
+def gpu_state():
+ if Path('/run/surface-gpu-recovery/reboot-required').exists():return 'Restart required'
+ if not available():
+  d=recovery_status();state=d.get('state')
+  states={'detached':'Detached','clients':'GPU clients remain','await-power':'Waiting for power','missing':'GPU unavailable','settling':'Recovery pending','repairing':'Recovering','repair-failed':'Recovery failed','unknown':'GPU unavailable','transition':'Base transition','blocked':'Unavailable'}
+  if state in states:return states[state]
+  try:
+   p=subprocess.run(['/usr/bin/busctl','--system','get-property','org.surface.dtx','/org/surface/dtx','org.surface.dtx','Base'],capture_output=True,text=True,timeout=2)
+   if p.stdout.startswith('(ssy) "detached" '):return 'Detached'
+  except (OSError,subprocess.SubprocessError):pass
+  return 'GPU unavailable'
+ try:return Path('/sys/bus/pci/devices/0000:02:00.0/power_state').read_text().strip()
+ except OSError:return 'Unknown'
+def nodes():
+ result={}
+ for gpu,slot in [('Intel','0000:00:02.0'),('NVIDIA','0000:02:00.0')]:
+  for p in Path('/dev/dri/by-path').glob(f'pci-{slot}-*'):
+   try:result[str(p.resolve())]=gpu
+   except OSError:pass
+ return result
+def quick_status():
+ out(blocked=blocked.exists(),helper=helper.exists(),available=available(),state=gpu_state(),recoveryDetail=recovery_status().get('detail',''))
+def status():
+ mapping=nodes(); bypid={}; processes={}; unknown=0
+ for p in psutil.process_iter(['pid','ppid','name','uids']):
+  try:
+   if p.info['uids'].real!=os.getuid():continue
+   gs=set()
+   for f in os.scandir(f'/proc/{p.pid}/fd'):
+    try:
+     target=os.readlink(f.path)
+     if target.startswith('/dev/nvidia'):gs.add('NVIDIA')
+     elif target in mapping:gs.add(mapping[target])
+    except OSError:pass
+   if not gs:continue
+   for g in gs:processes.setdefault(g,{}).setdefault(p.info['name'],[]).append(p.pid)
+   current=p
+   for _ in range(14):
+    if current is None or current.pid<=1:break
+    bypid.setdefault(str(current.pid),set()).update(gs)
+    current=current.parent()
+  except (OSError,psutil.Error,AttributeError):unknown+=1
+ out(overrideCount=sum(1 for p in steam_overrides.iterdir() if p.name.isdigit() and p.is_file()) if steam_overrides.is_dir() else 0,blocked=blocked.exists(),helper=helper.exists(),available=available(),state=gpu_state(),recoveryDetail=recovery_status().get('detail',''),byPid={p:sorted(g) for p,g in bypid.items()},processes={g:[{'name':name,'pids':pids} for name,pids in sorted(v.items(),key=lambda x:x[0].lower())] for g,v in processes.items()},unreadable=unknown)
+def desktop_file(value):
+ value=urllib.parse.unquote(str(value)); value=value.split('?')[0]
+ if value.startswith('file:'):p=Path(urllib.parse.urlparse(value).path); return p if p.is_file() and p.suffix=='.desktop' else None
+ name=value.removeprefix('applications:').lstrip('/')
+ if not name or '/' in name:return None
+ names=[name] if name.endswith('.desktop') else [name+'.desktop']
+ data_home=Path(os.environ.get('XDG_DATA_HOME',str(home/'.local/share')))
+ for folder in [data_home/'applications',Path('/usr/local/share/applications'),Path('/usr/share/applications')]:
+  for n in names:
+   p=folder/n
+   if p.is_file():return p
+ return None
+def steam_id(pid,app,entry=None):
+ m=re.search(r'steam_app_(\d+)',app,re.I)
+ if m:return m.group(1)
+ try:
+  e=psutil.Process(pid).environ();s=e.get('SteamAppId','')
+  if s.isdigit() and int(s)>0:return s
+ except (OSError,psutil.Error):pass
+ if entry:
+  m=re.search(r'steam://(?:rungameid|run)/(\d+)',entry)
+  if m:return m.group(1)
+ return None
+def reserve_allows():
+ try:
+  result=subprocess.run(['/usr/bin/python3','-I','-B','/usr/lib/surfacectl/power/gpu_reserve.py'],capture_output=True,timeout=8)
+  return result.returncode==0
+ except (OSError,subprocess.SubprocessError):return False
+def nodes_ready():
+ try:
+  result=subprocess.run(['/usr/bin/surface-gpu-ensure-nodes'],capture_output=True,timeout=12)
+  return result.returncode==0
+ except (OSError,subprocess.SubprocessError):return False
+def needs_xwayland(gpu, command):
+ # Qt's native Wayland EGL surface creation fails with NVIDIA PRIME offload
+ # on this Surface. XWayland GLX was verified to render on the RTX 3000.
+ return gpu=='NVIDIA' and bool(command) and Path(command[0]).name=='systemsettings'
+def prepare(gpu,pids,app,url,storage):
+ if gpu not in ('Intel','NVIDIA'):fail('Invalid GPU.')
+ if gpu=='NVIDIA' and (blocked.exists() or not available()):fail('NVIDIA unavailable: '+gpu_state()+'. '+recovery_status().get('detail',''))
+ if gpu=='NVIDIA' and not reserve_allows():fail('Keyboard battery reserve prevents NVIDIA launch. Connect the charger or select Intel.')
+ if gpu=='NVIDIA' and not nodes_ready():fail('NVIDIA device files could not be restored. Connect the charger or restart with the keyboard attached.')
+ ids=[int(p) for p in pids.split(',') if p.isdigit() and int(p)>1]
+ if not ids:fail('No application process is available.')
+ file=next((x for x in [desktop_file(storage),desktop_file(url),desktop_file(app)] if x),None)
+ entry=None; name=app; command=None
+ if file:
+  c=configparser.ConfigParser(interpolation=None,strict=False);c.optionxform=str;c.read(file,encoding='utf-8');d=c['Desktop Entry'];entry=d.get('Exec','');name=d.get('Name',app)
+ sid=steam_id(ids[0],app,entry)
+ if sid:command=['/usr/bin/steam',f'steam://rungameid/{sid}']
+ elif entry:
+  args=shlex.split(entry);command=[]
+  for a in args:
+   if a in ('%f','%F','%u','%U','%d','%D','%n','%N','%v','%m'):continue
+   if a=='%i':
+    if d.get('Icon'):command.extend(['--icon',d['Icon']]);continue
+   a=a.replace('%%','\x00').replace('%c',name).replace('%k',str(file)).replace('\x00','%')
+   if re.search(r'%[a-zA-Z]',a):fail('This launcher uses an unsupported field code.')
+   command.append(a)
+ else:fail('This application has no identifiable desktop launcher. Close and reopen it manually.')
+ if not command:fail('The desktop launcher has no command.')
+ if needs_xwayland(gpu,command) and not os.environ.get('DISPLAY'):
+  fail('System Settings needs XWayland for NVIDIA rendering. Select Intel instead.')
+ if not (os.access(command[0],os.X_OK) if '/' in command[0] else __import__('shutil').which(command[0])):fail('Launcher executable is unavailable.')
+ procs=[]
+ for pid in ids:
+  try:
+   p=psutil.Process(pid)
+   if p.uids().real!=os.getuid():fail('Cannot restart another user’s process.')
+   if p.name() in ('plasmashell','kwin_wayland','Xwayland','systemd','ksmserver','kded6','sddm'):fail('Desktop infrastructure cannot be restarted from this widget.')
+   procs.append([pid,p.create_time()])
+  except psutil.NoSuchProcess:pass
+ if not procs:fail('Application has already closed.')
+ runtime.mkdir(mode=0o700,parents=True,exist_ok=True);token=uuid.uuid4().hex
+ spec={'gpu':gpu,'pids':procs,'cmd':command,'steam':sid,'name':name,'cwd':d.get('Path','') if file else ''}
+ (runtime/token).write_text(json.dumps(spec));out(token=token,name=name)
+def alive(pid,created):
+ try:p=psutil.Process(pid);return p.create_time()==created and p.status()!=psutil.STATUS_ZOMBIE
+ except psutil.NoSuchProcess:return False
+ except psutil.Error:return True
+def launch(token):
+ if not re.fullmatch('[0-9a-f]{32}',token):fail('Invalid restart request.')
+ path=runtime/token
+ try:s=json.loads(path.read_text());path.unlink()
+ except OSError:fail('Restart request expired.')
+ for _ in range(60):
+  if not any(alive(*p) for p in s['pids']):break
+  time.sleep(0.5)
+ else:fail('Application did not exit. No second instance was started. Use its normal Quit action and try again.')
+ gpu=s['gpu'];env=os.environ.copy()
+ for k in ['__NV_PRIME_RENDER_OFFLOAD','__VK_LAYER_NV_optimus','__GLX_VENDOR_LIBRARY_NAME','DRI_PRIME','VK_DRIVER_FILES','VK_ICD_FILENAMES','VK_LOADER_DRIVERS_SELECT','VK_LOADER_DRIVERS_DISABLE','DXVK_FILTER_DEVICE_NAME','VKD3D_FILTER_DEVICE_NAME']:env.pop(k,None)
+ if gpu=='NVIDIA':
+  if blocked.exists() or not available():fail('NVIDIA became unavailable before relaunch.')
+  if not reserve_allows():fail('Keyboard battery reserve prevents NVIDIA launch. Connect the charger or select Intel.')
+  if not nodes_ready():fail('NVIDIA device files could not be restored. Connect the charger or restart with the keyboard attached.')
+  env.update(__NV_PRIME_RENDER_OFFLOAD='1',__VK_LAYER_NV_optimus='NVIDIA_only',__GLX_VENDOR_LIBRARY_NAME='nvidia')
+  if needs_xwayland(gpu,s['cmd']):
+   if not env.get('DISPLAY'):fail('XWayland is unavailable for System Settings. Reopen on Intel.')
+   env['QT_QPA_PLATFORM']='xcb'
+ else:env.update(DRI_PRIME='0',VK_LOADER_DRIVERS_SELECT='*intel*',__GLX_VENDOR_LIBRARY_NAME='mesa')
+ if s['steam']:
+  steam_overrides.mkdir(parents=True,exist_ok=True);(steam_overrides/s['steam']).write_text(gpu+'\n')
+  # The already-running Steam client delegates selection to its game launch shell.
+ try:subprocess.Popen(s['cmd'],env=env,cwd=s['cwd'] or home,start_new_session=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+ except OSError as e:fail(f'Relaunch failed: {e}')
+ out(message=f"{s['name']} restart requested on {gpu}. Check its GPU label after it opens.")
+def main():
+ a=sys.argv[1:]
+ if a==['status']:status()
+ elif a==['quick']:quick_status()
+ elif a==['reset-steam']:
+  count=0
+  for p in steam_overrides.iterdir() if steam_overrides.is_dir() else []:
+   if p.name.isdigit() and p.is_file():p.unlink();count+=1
+  out(message=f'Restored automatic GPU selection for {count} Steam game(s).')
+ elif len(a)==2 and a[0]=='policy' and a[1] in ('block','unblock'):
+  if Path('/run/surface-gpu-recovery/reboot-required').exists():fail('NVIDIA requires a restart. Save work and restart with the keyboard attached.')
+  if not helper.exists():fail('Install the privileged device-access helper first.')
+  p=subprocess.run(['/usr/bin/pkexec',str(helper),a[1]],capture_output=True,text=True)
+  if p.returncode:fail(p.stderr.strip() or 'GPU policy change canceled or failed.')
+  out(message=p.stdout.strip())
+ elif len(a)==6 and a[0]=='prepare':prepare(*a[1:])
+ elif len(a)==2 and a[0]=='launch':launch(a[1])
+ else:fail('Invalid GPU control command.')
+try:main()
+except Exception as e:fail(str(e))

@@ -1,0 +1,625 @@
+diff --git a/crates/gaze-vision/src/camera/mod.rs b/crates/gaze-vision/src/camera/mod.rs
+index 6d30b27..051254a 100644
+--- a/crates/gaze-vision/src/camera/mod.rs
++++ b/crates/gaze-vision/src/camera/mod.rs
+@@ -72,8 +72,13 @@ pub enum IrSample {
+     Dark { luma: u8 },
+ }
+ 
++enum PrewarmedIrBackend {
++    Direct(v4l2::V4l2IrCamera),
++    LibcameraReady(Camera),
++}
++
+ pub struct PrewarmedIrCamera {
+-    camera: v4l2::V4l2IrCamera,
++    camera: PrewarmedIrBackend,
+     node: String,
+     frame_size: Option<(u32, u32)>,
+     opened_at: std::time::Instant,
+@@ -467,10 +472,24 @@ impl Camera {
+         frame_size: Option<(u32, u32)>,
+         bridge: Option<gaze_core::config::BridgeSource<'_>>,
+     ) -> anyhow::Result<PrewarmedIrCamera> {
+-        if parse_libcamera_spec(camera_source).is_some()
+-            || pipewire_libcamera_target(camera_source).is_some()
+-        {
+-            anyhow::bail!("libcamera sources do not support V4L2 wake prewarm");
++        // A direct, explicitly named libcamera source is trusted by the
++        // existing privileged capture path. READY opens the hardware but
++        // never starts its streaming task; no pre-authentication images.
++        if let Some(name) = parse_libcamera_spec(camera_source) {
++            let source = libcamera_source_element(name);
++            let camera =
++                Self::prepare_source_element(&source, camera_source, false, None, frame_size)?;
++            camera.prepare_ready()?;
++            info!(source = %camera_source, "Pre-warmed libcamera IR pipeline (READY, not streaming)");
++            return Ok(PrewarmedIrCamera {
++                camera: PrewarmedIrBackend::LibcameraReady(camera),
++                node: camera_source.trim().to_string(),
++                frame_size,
++                opened_at: std::time::Instant::now(),
++            });
++        }
++        if pipewire_libcamera_target(camera_source).is_some() {
++            anyhow::bail!("wake prewarm requires an explicitly named libcamera source");
+         }
+         let opt_in = gaze_core::config::NonphysicalRgbOptIn::default();
+         let node =
+@@ -491,7 +510,7 @@ impl Camera {
+             "Pre-warmed direct V4L2 IR camera"
+         );
+         Ok(PrewarmedIrCamera {
+-            camera: cam,
++            camera: PrewarmedIrBackend::Direct(cam),
+             node,
+             frame_size,
+             opened_at: std::time::Instant::now(),
+@@ -504,32 +523,53 @@ impl Camera {
+         bridge: Option<gaze_core::config::BridgeSource<'_>>,
+         prewarmed: Option<PrewarmedIrCamera>,
+     ) -> anyhow::Result<Self> {
+-        if let Some(mut warm) = prewarmed
+-            && parse_libcamera_spec(camera_source).is_none()
+-            && pipewire_libcamera_target(camera_source).is_none()
+-        {
+-            let opt_in = gaze_core::config::NonphysicalRgbOptIn::default();
+-            if let Some(node) = resolve_privileged_node(camera_source, false, opt_in.enabled)
+-                && check_trusted_node(&node, bridge, opt_in).is_ok()
+-                && !node_requires_forced_ir_yuy2(&node, false)
+-                && warm.matches(&node, frame_size)
+-            {
+-                let drained = warm.camera.drain_stale_frames();
+-                info!(
+-                    node = %node,
+-                    drained,
+-                    warm_age_ms = warm.opened_at.elapsed().as_millis() as u64,
+-                    "Adopted pre-warmed direct V4L2 IR camera"
+-                );
+-                return Ok(Self {
+-                    backend: CameraBackend::V4l2Ir(warm.camera),
+-                    stream_error: None,
+-                });
++        if let Some(warm) = prewarmed {
++            let warm_age = warm.opened_at.elapsed();
++            let matches_libcamera = parse_libcamera_spec(camera_source).is_some()
++                && warm.matches(camera_source.trim(), frame_size)
++                && warm_age < std::time::Duration::from_secs(4);
++            match warm.camera {
++                PrewarmedIrBackend::LibcameraReady(camera) if matches_libcamera => {
++                    // Start streaming only now, under the ordinary verification lease
++                    // and after the daemon's authorization checks. If startup fails,
++                    // release the prepared pipeline before retrying the usual cold path.
++                    match camera.start_prepared(camera_source) {
++                        Ok(camera) => {
++                            info!(source = %camera_source, warm_age_ms = warm_age.as_millis() as u64,
++                                "Adopted pre-warmed libcamera IR pipeline");
++                            return Ok(camera);
++                        }
++                        Err(err) => {
++                            warn!("Prepared libcamera startup failed; retrying cold: {err:#}")
++                        }
++                    }
++                }
++                PrewarmedIrBackend::Direct(mut camera)
++                    if parse_libcamera_spec(camera_source).is_none()
++                        && pipewire_libcamera_target(camera_source).is_none() =>
++                {
++                    let opt_in = gaze_core::config::NonphysicalRgbOptIn::default();
++                    if let Some(node) =
++                        resolve_privileged_node(camera_source, false, opt_in.enabled)
++                        && check_trusted_node(&node, bridge, opt_in).is_ok()
++                        && !node_requires_forced_ir_yuy2(&node, false)
++                        && warm.node == node
++                        && warm.frame_size == frame_size
++                    {
++                        let drained = camera.drain_stale_frames();
++                        info!(node = %node, drained, warm_age_ms = warm_age.as_millis() as u64,
++                            "Adopted pre-warmed direct V4L2 IR camera");
++                        return Ok(Self {
++                            backend: CameraBackend::V4l2Ir(camera),
++                            stream_error: None,
++                        });
++                    }
++                    info!(prewarmed_node = %warm.node, "Discarding pre-warmed IR camera that does not match this capture");
++                }
++                _ => {
++                    info!(prewarmed_node = %warm.node, "Discarding mismatched or expired pre-warmed IR camera")
++                }
+             }
+-            info!(
+-                prewarmed_node = %warm.node,
+-                "Discarding pre-warmed IR camera that does not match this capture"
+-            );
+         }
+         Self::open_privileged_kind(
+             camera_source,
+@@ -838,6 +878,45 @@ impl Camera {
+         force_ir_yuy2: bool,
+         pipewire: Option<PipeWireSession>,
+         frame_size: Option<(u32, u32)>,
++    ) -> anyhow::Result<Self> {
++        Self::prepare_source_element(
++            src_element,
++            camera_source,
++            force_ir_yuy2,
++            pipewire,
++            frame_size,
++        )?
++        .start_prepared(camera_source)
++    }
++
++    fn prepare_ready(&self) -> anyhow::Result<()> {
++        let CameraBackend::GStreamer(gst) = &self.backend else {
++            anyhow::bail!("READY requires a GStreamer pipeline");
++        };
++        gst.pipeline.set_state(gstreamer::State::Ready)?;
++        let (result, state, _) = gst.pipeline.state(gstreamer::ClockTime::from_mseconds(500));
++        result?;
++        anyhow::ensure!(
++            state == gstreamer::State::Ready,
++            "camera pipeline did not reach READY"
++        );
++        Ok(())
++    }
++
++    fn start_prepared(self, camera_source: &str) -> anyhow::Result<Self> {
++        let CameraBackend::GStreamer(gst) = &self.backend else {
++            anyhow::bail!("prepared capture requires a GStreamer pipeline");
++        };
++        Self::start_pipeline(&gst.pipeline, camera_source)?;
++        Ok(self)
++    }
++
++    fn prepare_source_element(
++        src_element: &str,
++        camera_source: &str,
++        force_ir_yuy2: bool,
++        pipewire: Option<PipeWireSession>,
++        frame_size: Option<(u32, u32)>,
+     ) -> anyhow::Result<Self> {
+         gstreamer::init()?;
+         let pipeline_str = camera_pipeline(src_element, force_ir_yuy2, frame_size);
+@@ -868,8 +947,6 @@ impl Camera {
+         // synchronising sink stalls after the first frame. Capture wants the newest frame now.
+         appsink.set_sync(false);
+ 
+-        Self::start_pipeline(&pipeline, camera_source)?;
+-
+         Ok(Self {
+             backend: CameraBackend::GStreamer(GStreamerCamera {
+                 pipeline,
+@@ -1499,6 +1576,37 @@ mod tests {
+         assert!(rgb_pipeline.contains("image/jpeg"));
+     }
+ 
++    #[test]
++    fn prepared_pipeline_does_not_stream_until_started() {
++        let camera = Camera::prepare_source_element(
++            "videotestsrc is-live=true",
++            "test-only",
++            false,
++            None,
++            None,
++        )
++        .unwrap();
++        camera.prepare_ready().unwrap();
++        {
++            let CameraBackend::GStreamer(gst) = &camera.backend else {
++                panic!("expected GStreamer");
++            };
++            assert_eq!(gst.pipeline.current_state(), gstreamer::State::Ready);
++            assert!(
++                gst.appsink
++                    .try_pull_sample(gstreamer::ClockTime::from_mseconds(100))
++                    .is_none()
++            );
++        }
++        let mut camera = camera.start_prepared("test-only").unwrap();
++        assert!(camera.next().is_some(), "fresh frame after PLAYING");
++    }
++
++    #[test]
++    fn prewarm_rejects_untrusted_custom_pipeline() {
++        assert!(Camera::prewarm_ir_privileged("videotestsrc is-live=true", None, None).is_err());
++    }
++
+     #[test]
+     fn open_scales_widescreen_to_square_pixels() {
+         let mut camera = Camera::open(
+diff --git a/crates/gazed/src/daemon/interface.rs b/crates/gazed/src/daemon/interface.rs
+index dc7f7f6..6c35d24 100644
+--- a/crates/gazed/src/daemon/interface.rs
++++ b/crates/gazed/src/daemon/interface.rs
+@@ -51,6 +51,21 @@ impl AuthDaemon {
+         Self::ensure_authorized(&header, POLKIT_ACTION_MANAGE_CONFIG).await
+     }
+ 
++    // Display-only registration: exactly one listener on the active local user's seat.
++    // The unique bus sender is derived from the authenticated D-Bus header, not input.
++    async fn register_desktop_cue(&self, #[zbus(header)] header: Header<'_>) -> fdo::Result<()> {
++        let uid = Self::caller_uid(&header).await?;
++        let active = active_session().await;
++        if uid == 0 || !active.is_some_and(|s| s.uid == uid && s.class == "user") {
++            return Err(fdo::Error::AccessDenied(
++                "desktop cue requires the active user session".into(),
++            ));
++        }
++        let sender = Self::pam_internal_sender(&header)?;
++        *self.desktop_cue.lock().unwrap_or_else(|e| e.into_inner()) = Some((uid, sender));
++        Ok(())
++    }
++
+     async fn register_extension(
+         &self,
+         #[zbus(header)] header: Header<'_>,
+@@ -1437,6 +1452,14 @@ impl AuthDaemon {
+         .await
+     }
+ 
++    // Only directed to the registered desktop. No biometric scores, identities or frames.
++    #[zbus(signal)]
++    pub(super) async fn desktop_scan_state(
++        ctxt: &SignalEmitter<'_>,
++        serial: u64,
++        phase: &str,
++    ) -> zbus::Result<()>;
++
+     #[zbus(signal)]
+     pub(super) async fn verify_status(
+         ctxt: &SignalEmitter<'_>,
+diff --git a/crates/gazed/src/daemon/mod.rs b/crates/gazed/src/daemon/mod.rs
+index b29e9b9..62c978f 100644
+--- a/crates/gazed/src/daemon/mod.rs
++++ b/crates/gazed/src/daemon/mod.rs
+@@ -536,6 +536,7 @@ pub struct AuthDaemon {
+     pub warm_ir: WarmIrHandle,
+     pub lock_epochs: LockEpochs,
+     pub benchmark_running: Arc<AtomicBool>,
++    pub desktop_cue: std::sync::Mutex<Option<(u32, String)>>,
+     pub rt_handle: tokio::runtime::Handle,
+ }
+ 
+diff --git a/crates/gazed/src/daemon/verify.rs b/crates/gazed/src/daemon/verify.rs
+index 0066eb7..29cfa12 100644
+--- a/crates/gazed/src/daemon/verify.rs
++++ b/crates/gazed/src/daemon/verify.rs
+@@ -3,6 +3,83 @@
+ 
+ use super::*;
+ 
++static DESKTOP_CUE_SERIAL: AtomicU64 = AtomicU64::new(0);
++
++/// A best-effort visual cue. Its worker sends independently of capture and authentication.
++/// Dropping the cue ends it, including on cancellation, fallback or suspend.
++struct DesktopCue {
++    phase: tokio::sync::watch::Sender<&'static str>,
++}
++
++impl DesktopCue {
++    fn start(
++        conn: &zbus::Connection,
++        path: zbus::zvariant::OwnedObjectPath,
++        destination: BusName<'static>,
++        runtime: &tokio::runtime::Handle,
++    ) -> Option<Self> {
++        let emitter = SignalEmitter::new(conn, path)
++            .ok()?
++            .set_destination(destination);
++        let emitter = emitter.into_owned();
++        let serial = DESKTOP_CUE_SERIAL.fetch_add(1, Ordering::Relaxed) + 1;
++        let (phase, mut receiver) = tokio::sync::watch::channel("searching");
++        runtime.spawn(async move {
++            loop {
++                let current = *receiver.borrow_and_update();
++                // Do not wait on the desktop or affect authentication if it is absent.
++                let _ = tokio::time::timeout(
++                    Duration::from_millis(250),
++                    AuthDaemon::desktop_scan_state(&emitter, serial, current),
++                )
++                .await;
++                if current == "finished" || current == "matched" {
++                    break;
++                }
++                if receiver.changed().await.is_err() {
++                    let _ = tokio::time::timeout(
++                        Duration::from_millis(250),
++                        AuthDaemon::desktop_scan_state(&emitter, serial, "finished"),
++                    )
++                    .await;
++                    break;
++                }
++            }
++        });
++        Some(Self { phase })
++    }
++
++    fn set(&self, phase: &'static str) {
++        self.phase.send_if_modified(|old| {
++            if *old == phase {
++                false
++            } else {
++                *old = phase;
++                true
++            }
++        });
++    }
++
++    fn capture(&self, status: CaptureStatus) {
++        self.set(match status {
++            CaptureStatus::Unused | CaptureStatus::NoFace => "searching",
++            CaptureStatus::TooDark => "dark",
++            CaptureStatus::Clipped
++            | CaptureStatus::NotCentered
++            | CaptureStatus::TooFar
++            | CaptureStatus::TooClose => "position",
++            CaptureStatus::Ready | CaptureStatus::Usable => "analyzing",
++        });
++    }
++}
++impl Drop for DesktopCue {
++    fn drop(&mut self) {
++        if *self.phase.borrow() != "matched" {
++            self.set("finished");
++        }
++    }
++}
++
+ #[derive(Default)]
+ struct SpectrumBudget {
+     frames: u32,
+@@ -531,6 +608,22 @@ impl AuthDaemon {
+         let rgb_threshold = config.security.rgb_threshold();
+         let ir_threshold = config.security.ir_threshold();
+         let surface = Self::classify_surface(pam_service.as_deref(), active_session.as_ref());
++        let desktop_cue_destination = if surface == gaze_core::config::AuthSurface::Elevation
++            && caller_uid == 0
++            && active_session
++                .as_ref()
++                .is_some_and(|s| s.uid == target_uid && s.class == "user")
++        {
++            self.desktop_cue
++                .lock()
++                .unwrap_or_else(|e| e.into_inner())
++                .as_ref()
++                .filter(|(uid, _)| *uid == target_uid)
++                .and_then(|(_, sender)| Self::signal_destination(sender).ok())
++        } else {
++            None
++        };
++        let cue_runtime = self.rt_handle.clone();
+         let lock_elapsed_ms = self.lock_elapsed_ms(active_session.as_ref()).await;
+         let delay = Duration::from_millis(config.auth.start_delay_after_lock_ms(
+             resumed,
+@@ -825,7 +918,7 @@ impl AuthDaemon {
+                     }
+                 }
+ 
+-                let orientation_watch = OrientationWatch::start(config.cameras.auto_rotate).await;
++                let orientation_watch = OrientationWatch::start_nonblocking(config.cameras.auto_rotate);
+                 let orientation = orientation_watch.as_ref().map(OrientationWatch::handle);
+ 
+                 info!(
+@@ -839,6 +932,9 @@ impl AuthDaemon {
+                     username
+                 );
+ 
++                let desktop_cue = desktop_cue_destination.clone().and_then(|destination| {
++                    DesktopCue::start(&conn, ctxt.path().to_owned().into(), destination, &cue_runtime)
++                });
+                 let (result_tx, mut result_rx) = tokio::sync::mpsc::channel::<VerifyMsg>(10);
+                 let stop_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                 // Signals that the RGB phase released its camera so the IR thread can take it,
+@@ -1477,6 +1573,7 @@ impl AuthDaemon {
+                             ir_success_embed.is_some(),
+                         ) {
+                             stop_flag.store(true, std::sync::atomic::Ordering::Relaxed);
++                            if let Some(cue) = &desktop_cue { cue.set("matched"); }
+                             emit_verify_with_scores!(VerifyResult::VerifyMatch);
+                             true
+                         } else {
+@@ -1582,6 +1679,9 @@ impl AuthDaemon {
+                                         }
+                                     }
+ 
++                                    if let Some(cue) = &desktop_cue {
++                                        cue.capture(if rgb_status.priority() >= ir_status.priority() { rgb_status } else { ir_status });
++                                    }
+                                     Self::emit_effective_face_status(
+                                         &ctxt,
+                                         &mut last_emitted_status,
+@@ -1721,6 +1821,7 @@ impl AuthDaemon {
+                     }
+                 }
+ 
++                drop(desktop_cue);
+                 // A producer may be blocked in blocking_send when cancellation wins.
+                 // Closing the receiver releases it so joining cannot deadlock.
+                 drop(result_rx);
+diff --git a/crates/gazed/src/main.rs b/crates/gazed/src/main.rs
+index bbbc54b..372ab83 100644
+--- a/crates/gazed/src/main.rs
++++ b/crates/gazed/src/main.rs
+@@ -369,6 +369,7 @@ async fn run(mut config: Config, mut config_file: Option<Vec<u8>>) -> anyhow::Re
+         warm_ir,
+         lock_epochs: lock_epochs.clone(),
+         benchmark_running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
++        desktop_cue: std::sync::Mutex::new(None),
+         rt_handle: tokio::runtime::Handle::current(),
+     };
+ 
+diff --git a/crates/gazed/src/orientation.rs b/crates/gazed/src/orientation.rs
+index 6efa622..9e1b51c 100644
+--- a/crates/gazed/src/orientation.rs
++++ b/crates/gazed/src/orientation.rs
+@@ -59,22 +59,64 @@ impl OrientationWatch {
+ 
+         let handle = OrientationHandle::default();
+         let watched = handle.clone();
+-        let task = tokio::spawn(async move {
+-            let mut changes = proxy.receive_accelerometer_orientation_changed().await;
+-            if let Ok(value) = proxy.accelerometer_orientation().await {
++        let task = tokio::spawn(Self::watch(proxy, watched));
++        Some(Self { handle, task })
++    }
++
++    /// Verification can start its camera while the orientation sensor wakes.
++    /// Until the sensor responds, the existing FaceChecker rotation-search
++    /// fallback uses the undefined orientation handle. No auth checks change.
++    pub fn start_nonblocking(enabled: bool) -> Option<Self> {
++        if !enabled || ACCELEROMETER_MISSING.load(Ordering::Relaxed) {
++            return None;
++        }
++        Some(Self::spawn_watch(|watched| async move {
++            // The camera is already opening, so allow slower sensors to
++            // respond rather than dropping rotation support after 500 ms.
++            let proxy = match tokio::time::timeout(Duration::from_secs(2), claim()).await {
++                Ok(Ok(Some(proxy))) => proxy,
++                Ok(Ok(None)) => {
++                    ACCELEROMETER_MISSING.store(true, Ordering::Relaxed);
++                    debug!("No accelerometer; using camera rotation search");
++                    return;
++                }
++                Ok(Err(err)) => {
++                    debug!("Orientation sensor unavailable: {err}");
++                    return;
++                }
++                Err(_) => {
++                    debug!("Orientation sensor did not answer in time");
++                    return;
++                }
++            };
++            Self::watch(proxy, watched).await;
++        }))
++    }
++
++    fn spawn_watch<F, Fut>(watch: F) -> Self
++    where
++        F: FnOnce(OrientationHandle) -> Fut,
++        Fut: std::future::Future<Output = ()> + Send + 'static,
++    {
++        let handle = OrientationHandle::default();
++        let task = tokio::spawn(watch(handle.clone()));
++        Self { handle, task }
++    }
++
++    async fn watch(proxy: SensorsProxy<'static>, watched: OrientationHandle) {
++        let mut changes = proxy.receive_accelerometer_orientation_changed().await;
++        if let Ok(value) = proxy.accelerometer_orientation().await {
++            let orientation = DeviceOrientation::from_sensor(&value);
++            info!(?orientation, "Device orientation");
++            watched.set(orientation);
++        }
++        while let Some(change) = changes.next().await {
++            if let Ok(value) = change.get().await {
+                 let orientation = DeviceOrientation::from_sensor(&value);
+-                info!(?orientation, "Device orientation");
++                debug!(?orientation, "Device orientation changed");
+                 watched.set(orientation);
+             }
+-            while let Some(change) = changes.next().await {
+-                if let Ok(value) = change.get().await {
+-                    let orientation = DeviceOrientation::from_sensor(&value);
+-                    debug!(?orientation, "Device orientation changed");
+-                    watched.set(orientation);
+-                }
+-            }
+-        });
+-        Some(Self { handle, task })
++        }
+     }
+ 
+     pub fn handle(&self) -> OrientationHandle {
+@@ -102,6 +144,23 @@ async fn claim() -> zbus::Result<Option<SensorsProxy<'static>>> {
+ mod tests {
+     use super::*;
+ 
++    #[tokio::test(flavor = "current_thread")]
++    async fn verification_orientation_starts_without_waiting_for_sensor() {
++        assert!(OrientationWatch::start_nonblocking(false).is_none());
++        let (send, receive) = tokio::sync::oneshot::channel();
++        let (ready, observed) = tokio::sync::oneshot::channel();
++        let watch = OrientationWatch::spawn_watch(|handle| async move {
++            receive.await.unwrap();
++            handle.set(DeviceOrientation::LeftUp);
++            ready.send(()).unwrap();
++        });
++        assert_eq!(watch.handle().get(), DeviceOrientation::Undefined);
++        assert!(!watch.task.is_finished());
++        send.send(()).unwrap();
++        observed.await.unwrap();
++        assert_eq!(watch.handle().get(), DeviceOrientation::LeftUp);
++    }
++
+     #[tokio::test]
+     async fn a_missing_accelerometer_is_not_asked_for_again_until_resume() {
+         ACCELEROMETER_MISSING.store(true, Ordering::Relaxed);
+diff --git a/crates/pam-gaze/src/auth.rs b/crates/pam-gaze/src/auth.rs
+index ce1c7fe..6e3862f 100644
+--- a/crates/pam-gaze/src/auth.rs
++++ b/crates/pam-gaze/src/auth.rs
+@@ -114,7 +114,21 @@ fn worth_another_look(status: Option<gaze_core::dbus::CaptureStatus>) -> bool {
+     )
+ }
+ 
++// A display-only extension for the existing KDE noninteractive PAM slot.
++// Use its error-message channel: TEXT_INFO alters KScreenLocker's hadPrompt
++// state. Never change authentication results, delays, or password fallback.
++fn surface_visual_phase(status: gaze_core::dbus::CaptureStatus) -> &'static str {
++    use gaze_core::dbus::CaptureStatus::*;
++    match status {
++        Unused | NoFace => "searching",
++        TooDark => "dark",
++        Clipped | NotCentered | TooFar | TooClose => "position",
++        Ready | Usable => "analyzing",
++    }
++}
++
+ async fn verify_within(
++    visual: impl Fn(&'static str),
+     proxy: &GazeProxy<'static>,
+     username: &str,
+     service: Option<&str>,
+@@ -122,7 +136,14 @@ async fn verify_within(
+     require_keyring: bool,
+ ) -> Verdict {
+     let verdict = verify_until(budget, service_retries_transient_give_up(service), || {
+-        authenticate_biometric_with_status_on(proxy, username, service, require_keyring)
++        visual("searching");
++        authenticate_biometric_with_status_on_and_notify(
++            proxy,
++            username,
++            service,
++            require_keyring,
++            |status| visual(surface_visual_phase(status)),
++        )
+     })
+     .await;
+ 
+@@ -263,7 +284,26 @@ unsafe fn do_authenticate_sequential(pamh: PamHandle, flags: c_int, options: Pam
+         };
+ 
+         let require_keyring = keyring_backend(service.as_deref(), &config).is_some();
++        let last_visual = std::cell::Cell::new("");
++        let visual = |phase: &'static str| {
++            if service.as_deref() == Some("kde-fingerprint")
++                && !silent
++                && last_visual.get() != phase
++            {
++                // Fixed strings only; no biometric data or matching scores.
++                let message = match phase {
++                    "searching" => "Looking for you…",
++                    "analyzing" => "Analyzing face…",
++                    "position" => "Position your face",
++                    "dark" => "Need more light",
++                    _ => return,
++                };
++                last_visual.set(phase);
++                unsafe { warn(pamh, message) };
++            }
++        };
+         let verdict = verify_within(
++            visual,
+             &proxy,
+             &username,
+             service.as_deref(),

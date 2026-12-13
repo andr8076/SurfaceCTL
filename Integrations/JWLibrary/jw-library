@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -e
+session=$(/usr/bin/loginctl show-seat seat0 -p ActiveSession --value 2>/dev/null || :)
+active_uid=$(/usr/bin/loginctl show-session "$session" -p User --value 2>/dev/null || :)
+active=$(/usr/bin/loginctl show-session "$session" -p Active --value 2>/dev/null || :)
+remote=$(/usr/bin/loginctl show-session "$session" -p Remote --value 2>/dev/null || :)
+seat=$(/usr/bin/loginctl show-session "$session" -p Seat --value 2>/dev/null || :)
+type=$(/usr/bin/loginctl show-session "$session" -p Type --value 2>/dev/null || :)
+if [[ -z "$session" || "$active_uid" != "$EUID" || "$active" != yes || "$remote" != no || "$seat" != seat0 || "$type" != wayland ]]; then
+    notify-send -u critical "JW Library" "Waydroid can only be opened from the active local Wayland session."
+    exit 1
+fi
+systemctl --user stop jw-library-stop.timer
+# Refuse to start Android with a stale GPU assignment.
+intel_render=$(readlink -e /dev/dri/by-path/pci-0000:00:02.0-render || true)
+configured=$(sed -n 's/^gralloc.gbm.device=//p' /var/lib/waydroid/waydroid_base.prop)
+if [[ -z "$intel_render" || "$configured" != "$intel_render" ]]; then
+    # Ask the container daemon to activate; its GPU preflight can repair a changed node.
+    /usr/bin/waydroid status >/dev/null 2>&1 || true
+    configured=$(sed -n 's/^gralloc.gbm.device=//p' /var/lib/waydroid/waydroid_base.prop)
+    if [[ -z "$intel_render" || "$configured" != "$intel_render" ]]; then
+        notify-send -u critical "JW Library" "Intel GPU assignment is stale. Restart the Waydroid container service before opening JW Library."
+        exit 1
+    fi
+fi
+export GRID_UNIT_PX=15
+export DRI_PRIME=0
+unset __NV_PRIME_RENDER_OFFLOAD __GLX_VENDOR_LIBRARY_NAME __VK_LAYER_NV_optimus
+exec /usr/bin/waydroid app launch org.jw.jwlibrary.mobile

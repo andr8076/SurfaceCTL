@@ -1,0 +1,92 @@
+--- a/ipu6-bus.c
++++ b/ipu6-bus.c
+@@ -63,8 +63,15 @@
+ 	return -EBUSY;
+ }
+ 
++/*
++ * Keep the driverless PSYS child out of direct-complete, so its runtime
++ * PM has been enabled when the PCI parent's system resume runs.
++ * Based on Chris Simpson's 2026-10-17 linux-media patch.
++ */
+ static struct dev_pm_domain ipu6_bus_pm_domain = {
+ 	.ops = {
++		.suspend = pm_generic_suspend,
++		.resume = pm_generic_resume,
+ 		.runtime_suspend = bus_pm_runtime_suspend,
+ 		.runtime_resume = bus_pm_runtime_resume,
+ 	},
+--- a/ipu6.c
++++ b/ipu6.c
+@@ -990,6 +990,50 @@
+ 	return 0;
+ }
+ 
++/*
++ * IPU4P: after S4 the signed firmware may no longer be authenticated.
++ * PSYS is a child of ISYS; runtime-resuming PSYS would first start the
++ * bound ISYS driver, which already needs authenticated firmware.
++ * For the quiescent, driverless-PSYS case, repeat the probe-time power
++ * and MMU setup without invoking the ISYS firmware startup callback.
++ * System resume runs before userspace is thawed. Never bypass signature
++ * authentication, and do not touch an active subsystem's power state.
++ */
++static int ipu4p_resume_authenticate(struct ipu6_device *isp)
++{
++	struct device *isys = &isp->isys->auxdev.dev;
++	struct device *psys = &isp->psys->auxdev.dev;
++	int ret, off_ret;
++
++	if (!pm_runtime_suspended(isys) || !pm_runtime_suspended(psys) ||
++	    psys->driver)
++		return -EBUSY;
++
++	ret = ipu6_buttress_power(isys, isp->isys->ctrl, true);
++	if (ret)
++		return ret;
++
++	ret = ipu6_buttress_power(psys, isp->psys->ctrl, true);
++	if (ret)
++		goto power_off_isys;
++
++	ret = ipu6_mmu_hw_init(isp->psys->mmu);
++	if (!ret) {
++		ret = ipu6_buttress_authenticate(isp);
++		ipu6_mmu_hw_cleanup(isp->psys->mmu);
++	}
++
++	off_ret = ipu6_buttress_power(psys, isp->psys->ctrl, false);
++	if (!ret)
++		ret = off_ret;
++power_off_isys:
++	off_ret = ipu6_buttress_power(isys, isp->isys->ctrl, false);
++	if (!ret)
++		ret = off_ret;
++
++	return ret;
++}
++
+ static int ipu6_resume(struct device *dev)
+ {
+ 	struct pci_dev *pdev = to_pci_dev(dev);
+@@ -1009,9 +1053,19 @@
+ 	if (ret)
+ 		dev_err(&isp->pdev->dev, "IPC reset protocol failed!\n");
+ 
++	if (IS_IPU4P(isp) && isp->secure_mode &&
++	    !ipu6_buttress_auth_done(isp)) {
++		ret = ipu4p_resume_authenticate(isp);
++		if (ret)
++			dev_err(dev, "IPU4P resume firmware authentication failed: %d\n", ret);
++		else
++			dev_info(dev, "IPU4P resume firmware authenticated\n");
++		return 0;
++	}
++
+ 	ret = pm_runtime_resume_and_get(&isp->psys->auxdev.dev);
+ 	if (ret < 0) {
+-		dev_err(&isp->psys->auxdev.dev, "Failed to get runtime PM\n");
++		dev_err(&isp->psys->auxdev.dev, "Failed to get runtime PM: %d\n", ret);
+ 		return 0;
+ 	}
+ 

@@ -1,0 +1,8 @@
+{
+  "KPlugin": {
+    "Name": "SurfaceCTL Enter",
+    "Description": "Enter button for the active terminal",
+    "Version": "26.08.3",
+    "License": "GPL-2.0-or-later"
+  }
+}

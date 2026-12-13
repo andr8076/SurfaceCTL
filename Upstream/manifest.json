@@ -1,0 +1,42 @@
+[
+  {
+    "project": "Gaze",
+    "url": "https://github.com/GunduLabs/gaze.git",
+    "base_commit": "e075276208656ca46771a91548b9262bcb369d34",
+    "added_sources": [
+      "crates/gaze-vision/examples/surface-inference-bench.rs",
+      "crates/gaze-vision/examples/surface-scheduler-bench.rs",
+      "crates/gaze-vision/examples/surface-tuning-bench.rs",
+      "crates/gazed/src/daemon/latency.rs",
+      "crates/gazed/src/daemon/scheduling.rs",
+      "crates/gazed/src/users/adaptive.rs",
+      "crates/gazed/src/users/approved_memory_prototype.rs"
+    ]
+  },
+  {
+    "project": "DTX",
+    "url": "https://github.com/linux-surface/surface-dtx-daemon.git",
+    "base_commit": "95e6f1419ee04d85e05ad20211e45bb97d8ef2d8",
+    "added_sources": []
+  },
+  {
+    "project": "SmoothSwipe",
+    "url": "https://github.com/cesp99/smooth-swipe.git",
+    "base_commit": "c0c7ce1b25e81807a9013a373310dc81d4b54a15",
+    "added_sources": []
+  },
+  {
+    "project": "KBoard",
+    "url": "https://github.com/DevL0rd/KBoard.git",
+    "base_commit": "71724d9f44eebae88ba9ac58be123f0e00105113",
+    "added_sources": [
+      "data/layouts/dk.json"
+    ]
+  },
+  {
+    "project": "PlasmaKeyboard",
+    "url": "https://github.com/mops1k/plasma-keyboard-custom.git",
+    "base_commit": "eb3807349f5955a7430a78a8f9f586832eb8323a",
+    "added_sources": []
+  }
+]

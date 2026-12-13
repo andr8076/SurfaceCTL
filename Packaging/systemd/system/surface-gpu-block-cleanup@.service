@@ -1,0 +1,10 @@
+[Unit]
+Description=Release Surface desktop GPU access policy when user %i logs out
+BindsTo=user-%i.slice
+After=user-%i.slice
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/true
+ExecStop=/usr/local/libexec/surface-gpu-device-block unblock

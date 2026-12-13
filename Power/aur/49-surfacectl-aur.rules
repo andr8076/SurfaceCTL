@@ -1,0 +1,10 @@
+// Fixed operation only. Active local wheel administrators may request it; the
+// root worker rechecks the locked session, power, package state and disk space.
+polkit.addRule(function(action, subject) {
+    if (action.id === "org.freedesktop.systemd1.manage-units" &&
+        action.lookup("unit") === "surfacectl-aur-maintenance.service" &&
+        action.lookup("verb") === "start" && subject.local && subject.active &&
+        subject.isInGroup("wheel")) {
+        return polkit.Result.YES;
+    }
+});

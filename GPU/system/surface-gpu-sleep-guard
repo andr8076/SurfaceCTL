@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $EUID -eq 0 ]] || exit 1
+install -d -m 0755 /run/surface-gpu-guard
+phase=${1:?}
+unit=${2:?}
+case "$unit" in systemd-suspend.service|systemd-hibernate.service|systemd-suspend-then-hibernate.service|systemd-hybrid-sleep.service) ;; *) exit 1;; esac
+gpu=/sys/bus/pci/devices/0000:02:00.0
+state=/run/surface-gpu-guard/$unit.restore-auto
+matches() { [[ -d $gpu && $(cat "$gpu/vendor" 2>/dev/null) == 0x10de && $(cat "$gpu/device" 2>/dev/null) == 0x1f36 && $(readlink "$gpu/driver" 2>/dev/null) == */nvidia ]]; }
+case "$phase" in
+pre)
+    [[ ! -e $state ]] || { echo 'GPU sleep guard: stale transition state'; exit 1; }
+    matches || exit 0
+    grep -qx 'DynamicPowerManagement: 2' /proc/driver/nvidia/params || exit 0
+    [[ $(cat "$gpu/power/control") == auto ]] || exit 0
+    exec 9>/run/surface-dtx-gpu.lock
+    flock -w 5 9
+    matches || exit 0
+    [[ $(cat "$gpu/power/control") == auto ]] || exit 0
+    echo "GPU sleep guard: pre-sleep state $(cat "$gpu/power_state")"
+    touch "$state"
+    timeout 12 /usr/bin/nvidia-smi -i 00000000:02:00.0 --query-gpu=name,pstate --format=csv,noheader
+    [[ $(cat "$gpu/power_state") == D0 ]] || { echo 'GPU sleep guard: GPU did not wake'; exit 1; }
+    printf 'on\n' > "$gpu/power/control"
+    [[ $(cat "$gpu/power_state") == D0 && $(cat "$gpu/power/control") == on ]] || exit 1
+    echo 'GPU sleep guard: awake, ready for sleep'
+    ;;
+post)
+    [[ -e $state ]] || exit 0
+    if matches; then
+        printf 'auto\n' > "$gpu/power/control"
+        echo 'GPU sleep guard: restored automatic GPU power management'
+    fi
+    rm -f -- "$state"
+    ;;
+*) exit 1;;
+esac

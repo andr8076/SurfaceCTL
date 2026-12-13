@@ -1,0 +1,11 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = gaze-bin
+Target = plasma-desktop
+
+[Action]
+Description = Checking SurfaceCTL Gaze visual integration compatibility
+When = PostTransaction
+Exec = /usr/local/libexec/surfacectl/gaze-ui-update-guard

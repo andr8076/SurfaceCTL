@@ -1,0 +1,15 @@
+{
+  "KPackageStructure": "KWin/Script",
+  "KPlugin": {
+    "Id": "surface8076-quickaccess",
+    "Name": "Quick Access Menu",
+    "Description": "Open the existing Quick Access panel widget from a configurable screen edge",
+    "Icon": "configure-toolbars",
+    "Version": "1.0",
+    "EnabledByDefault": false,
+    "License": "MIT"
+  },
+  "X-Plasma-API": "javascript",
+  "X-Plasma-MainScript": "code/main.js",
+  "X-KWin-Border-Activate": true
+}

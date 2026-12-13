@@ -1,0 +1,11 @@
+[Unit]
+Description=Check Surface battery policy ownership
+
+[Timer]
+OnBootSec=30s
+OnUnitInactiveSec=30s
+AccuracySec=5s
+Unit=surfacectl-battery-session-cleanup.service
+
+[Install]
+WantedBy=timers.target

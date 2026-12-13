@@ -1,0 +1,229 @@
+diff --git a/crates/gaze-vision/src/camera/mod.rs b/crates/gaze-vision/src/camera/mod.rs
+index 6d30b27..051254a 100644
+--- a/crates/gaze-vision/src/camera/mod.rs
++++ b/crates/gaze-vision/src/camera/mod.rs
+@@ -72,8 +72,13 @@ pub enum IrSample {
+     Dark { luma: u8 },
+ }
+ 
++enum PrewarmedIrBackend {
++    Direct(v4l2::V4l2IrCamera),
++    LibcameraReady(Camera),
++}
++
+ pub struct PrewarmedIrCamera {
+-    camera: v4l2::V4l2IrCamera,
++    camera: PrewarmedIrBackend,
+     node: String,
+     frame_size: Option<(u32, u32)>,
+     opened_at: std::time::Instant,
+@@ -467,10 +472,24 @@ impl Camera {
+         frame_size: Option<(u32, u32)>,
+         bridge: Option<gaze_core::config::BridgeSource<'_>>,
+     ) -> anyhow::Result<PrewarmedIrCamera> {
+-        if parse_libcamera_spec(camera_source).is_some()
+-            || pipewire_libcamera_target(camera_source).is_some()
+-        {
+-            anyhow::bail!("libcamera sources do not support V4L2 wake prewarm");
++        // A direct, explicitly named libcamera source is trusted by the
++        // existing privileged capture path. READY opens the hardware but
++        // never starts its streaming task; no pre-authentication images.
++        if let Some(name) = parse_libcamera_spec(camera_source) {
++            let source = libcamera_source_element(name);
++            let camera =
++                Self::prepare_source_element(&source, camera_source, false, None, frame_size)?;
++            camera.prepare_ready()?;
++            info!(source = %camera_source, "Pre-warmed libcamera IR pipeline (READY, not streaming)");
++            return Ok(PrewarmedIrCamera {
++                camera: PrewarmedIrBackend::LibcameraReady(camera),
++                node: camera_source.trim().to_string(),
++                frame_size,
++                opened_at: std::time::Instant::now(),
++            });
++        }
++        if pipewire_libcamera_target(camera_source).is_some() {
++            anyhow::bail!("wake prewarm requires an explicitly named libcamera source");
+         }
+         let opt_in = gaze_core::config::NonphysicalRgbOptIn::default();
+         let node =
+@@ -491,7 +510,7 @@ impl Camera {
+             "Pre-warmed direct V4L2 IR camera"
+         );
+         Ok(PrewarmedIrCamera {
+-            camera: cam,
++            camera: PrewarmedIrBackend::Direct(cam),
+             node,
+             frame_size,
+             opened_at: std::time::Instant::now(),
+@@ -504,32 +523,53 @@ impl Camera {
+         bridge: Option<gaze_core::config::BridgeSource<'_>>,
+         prewarmed: Option<PrewarmedIrCamera>,
+     ) -> anyhow::Result<Self> {
+-        if let Some(mut warm) = prewarmed
+-            && parse_libcamera_spec(camera_source).is_none()
+-            && pipewire_libcamera_target(camera_source).is_none()
+-        {
+-            let opt_in = gaze_core::config::NonphysicalRgbOptIn::default();
+-            if let Some(node) = resolve_privileged_node(camera_source, false, opt_in.enabled)
+-                && check_trusted_node(&node, bridge, opt_in).is_ok()
+-                && !node_requires_forced_ir_yuy2(&node, false)
+-                && warm.matches(&node, frame_size)
+-            {
+-                let drained = warm.camera.drain_stale_frames();
+-                info!(
+-                    node = %node,
+-                    drained,
+-                    warm_age_ms = warm.opened_at.elapsed().as_millis() as u64,
+-                    "Adopted pre-warmed direct V4L2 IR camera"
+-                );
+-                return Ok(Self {
+-                    backend: CameraBackend::V4l2Ir(warm.camera),
+-                    stream_error: None,
+-                });
++        if let Some(warm) = prewarmed {
++            let warm_age = warm.opened_at.elapsed();
++            let matches_libcamera = parse_libcamera_spec(camera_source).is_some()
++                && warm.matches(camera_source.trim(), frame_size)
++                && warm_age < std::time::Duration::from_secs(4);
++            match warm.camera {
++                PrewarmedIrBackend::LibcameraReady(camera) if matches_libcamera => {
++                    // Start streaming only now, under the ordinary verification lease
++                    // and after the daemon's authorization checks. If startup fails,
++                    // release the prepared pipeline before retrying the usual cold path.
++                    match camera.start_prepared(camera_source) {
++                        Ok(camera) => {
++                            info!(source = %camera_source, warm_age_ms = warm_age.as_millis() as u64,
++                                "Adopted pre-warmed libcamera IR pipeline");
++                            return Ok(camera);
++                        }
++                        Err(err) => {
++                            warn!("Prepared libcamera startup failed; retrying cold: {err:#}")
++                        }
++                    }
++                }
++                PrewarmedIrBackend::Direct(mut camera)
++                    if parse_libcamera_spec(camera_source).is_none()
++                        && pipewire_libcamera_target(camera_source).is_none() =>
++                {
++                    let opt_in = gaze_core::config::NonphysicalRgbOptIn::default();
++                    if let Some(node) =
++                        resolve_privileged_node(camera_source, false, opt_in.enabled)
++                        && check_trusted_node(&node, bridge, opt_in).is_ok()
++                        && !node_requires_forced_ir_yuy2(&node, false)
++                        && warm.node == node
++                        && warm.frame_size == frame_size
++                    {
++                        let drained = camera.drain_stale_frames();
++                        info!(node = %node, drained, warm_age_ms = warm_age.as_millis() as u64,
++                            "Adopted pre-warmed direct V4L2 IR camera");
++                        return Ok(Self {
++                            backend: CameraBackend::V4l2Ir(camera),
++                            stream_error: None,
++                        });
++                    }
++                    info!(prewarmed_node = %warm.node, "Discarding pre-warmed IR camera that does not match this capture");
++                }
++                _ => {
++                    info!(prewarmed_node = %warm.node, "Discarding mismatched or expired pre-warmed IR camera")
++                }
+             }
+-            info!(
+-                prewarmed_node = %warm.node,
+-                "Discarding pre-warmed IR camera that does not match this capture"
+-            );
+         }
+         Self::open_privileged_kind(
+             camera_source,
+@@ -838,6 +878,45 @@ impl Camera {
+         force_ir_yuy2: bool,
+         pipewire: Option<PipeWireSession>,
+         frame_size: Option<(u32, u32)>,
++    ) -> anyhow::Result<Self> {
++        Self::prepare_source_element(
++            src_element,
++            camera_source,
++            force_ir_yuy2,
++            pipewire,
++            frame_size,
++        )?
++        .start_prepared(camera_source)
++    }
++
++    fn prepare_ready(&self) -> anyhow::Result<()> {
++        let CameraBackend::GStreamer(gst) = &self.backend else {
++            anyhow::bail!("READY requires a GStreamer pipeline");
++        };
++        gst.pipeline.set_state(gstreamer::State::Ready)?;
++        let (result, state, _) = gst.pipeline.state(gstreamer::ClockTime::from_mseconds(500));
++        result?;
++        anyhow::ensure!(
++            state == gstreamer::State::Ready,
++            "camera pipeline did not reach READY"
++        );
++        Ok(())
++    }
++
++    fn start_prepared(self, camera_source: &str) -> anyhow::Result<Self> {
++        let CameraBackend::GStreamer(gst) = &self.backend else {
++            anyhow::bail!("prepared capture requires a GStreamer pipeline");
++        };
++        Self::start_pipeline(&gst.pipeline, camera_source)?;
++        Ok(self)
++    }
++
++    fn prepare_source_element(
++        src_element: &str,
++        camera_source: &str,
++        force_ir_yuy2: bool,
++        pipewire: Option<PipeWireSession>,
++        frame_size: Option<(u32, u32)>,
+     ) -> anyhow::Result<Self> {
+         gstreamer::init()?;
+         let pipeline_str = camera_pipeline(src_element, force_ir_yuy2, frame_size);
+@@ -868,8 +947,6 @@ impl Camera {
+         // synchronising sink stalls after the first frame. Capture wants the newest frame now.
+         appsink.set_sync(false);
+ 
+-        Self::start_pipeline(&pipeline, camera_source)?;
+-
+         Ok(Self {
+             backend: CameraBackend::GStreamer(GStreamerCamera {
+                 pipeline,
+@@ -1499,6 +1576,37 @@ mod tests {
+         assert!(rgb_pipeline.contains("image/jpeg"));
+     }
+ 
++    #[test]
++    fn prepared_pipeline_does_not_stream_until_started() {
++        let camera = Camera::prepare_source_element(
++            "videotestsrc is-live=true",
++            "test-only",
++            false,
++            None,
++            None,
++        )
++        .unwrap();
++        camera.prepare_ready().unwrap();
++        {
++            let CameraBackend::GStreamer(gst) = &camera.backend else {
++                panic!("expected GStreamer");
++            };
++            assert_eq!(gst.pipeline.current_state(), gstreamer::State::Ready);
++            assert!(
++                gst.appsink
++                    .try_pull_sample(gstreamer::ClockTime::from_mseconds(100))
++                    .is_none()
++            );
++        }
++        let mut camera = camera.start_prepared("test-only").unwrap();
++        assert!(camera.next().is_some(), "fresh frame after PLAYING");
++    }
++
++    #[test]
++    fn prewarm_rejects_untrusted_custom_pipeline() {
++        assert!(Camera::prewarm_ir_privileged("videotestsrc is-live=true", None, None).is_err());
++    }
++
+     #[test]
+     fn open_scales_widescreen_to_square_pixels() {
+         let mut camera = Camera::open(

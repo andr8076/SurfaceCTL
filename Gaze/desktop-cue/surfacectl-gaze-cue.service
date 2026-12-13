@@ -1,0 +1,17 @@
+[Unit]
+Description=SurfaceCTL Gaze desktop camera indicator
+After=plasma-plasmashell.service
+PartOf=graphical-session.target
+ConditionEnvironment=WAYLAND_DISPLAY
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/surfacectl/gaze/gaze-desktop-cue
+Environment=QT_QPA_PLATFORM=wayland
+Environment=QT_QUICK_BACKEND=software
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=graphical-session.target

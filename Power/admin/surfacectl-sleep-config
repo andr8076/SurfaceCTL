@@ -1,0 +1,37 @@
+#!/usr/bin/python3 -I
+"""Fixed-purpose privileged writer. No user-supplied paths or commands."""
+import os
+import sys
+import re
+import tempfile
+from pathlib import Path
+
+DEST = Path("/etc/systemd/sleep.conf.d/90-surfacectl-power.conf")
+
+def content(arg):
+    if not re.fullmatch(r"[0-9]{1,4}", arg) or not 1 <= int(arg) <= 1440:
+        raise ValueError("Timer must be 1–1440 minutes")
+    return ("# SurfaceCTL Power: charger-aware sleep\n[Sleep]\n"
+            f"HibernateDelaySec={int(arg)}min\nHibernateOnACPower=no\n")
+
+def main():
+    if os.geteuid() != 0 or len(sys.argv) != 2:
+        raise SystemExit("Administrator approval and one timer value required")
+    try:
+        text = content(sys.argv[1])
+        DEST.parent.mkdir(mode=0o755, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=".surfacectl-", dir=DEST.parent)
+        try:
+            with os.fdopen(fd, "w") as stream:
+                os.fchmod(stream.fileno(), 0o644)
+                stream.write(text)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(tmp, DEST)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+    except (OSError, ValueError) as exc:
+        raise SystemExit(str(exc))
+if __name__ == "__main__":
+    main()

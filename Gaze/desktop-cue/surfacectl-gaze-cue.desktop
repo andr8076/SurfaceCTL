@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=SurfaceCTL Gaze Camera Cue
+Comment=Start the Gaze camera indicator after the KDE desktop is ready
+Exec=/usr/bin/systemctl --user start surfacectl-gaze-cue.service
+OnlyShowIn=KDE;
+NoDisplay=true
+Terminal=false

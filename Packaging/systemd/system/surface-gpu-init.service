@@ -1,0 +1,13 @@
+[Unit]
+Description=Initialize Surface NVIDIA device files and tested runtime power management
+After=systemd-udev-trigger.service systemd-modules-load.service
+Before=display-manager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/surface-gpu-init
+RemainAfterExit=yes
+TimeoutStartSec=30
+
+[Install]
+WantedBy=graphical.target

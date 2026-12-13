@@ -1,0 +1,39 @@
+#!/bin/bash
+# Recover only the known Surface Book NVIDIA endpoint. Never rescan, reset,
+# change power policy, rebind, or probe a detached/blocked GPU.
+set -euo pipefail
+gpu=/sys/bus/pci/devices/0000:02:00.0
+ready() {
+    [[ ! -e /run/surface-gpu-recovery/reboot-required &&
+       ! -e /run/surface-gpu-blocked &&
+       ! -e /run/surface-gpu-update-reboot-required &&
+       -d "$gpu" &&
+       $(cat "$gpu/vendor" 2>/dev/null) == 0x10de &&
+       $(cat "$gpu/device" 2>/dev/null) == 0x1f36 &&
+       $(readlink "$gpu/driver" 2>/dev/null) == */nvidia ]] || return 1
+    local override
+    override=$(cat "$gpu/driver_override" 2>/dev/null) || return 1
+    [[ "$override" == '(null)' || -z "$override" ]]
+}
+ready || exit 2
+if [[ -c /dev/nvidia0 && -c /dev/nvidiactl && -c /dev/nvidia-modeset && -c /dev/nvidia-uvm && -c /dev/nvidia-uvm-tools ]]; then
+    exit 0
+fi
+# Use NVIDIA's supported device-file initializer, not manually created nodes.
+if [[ ! -c /dev/nvidia0 || ! -c /dev/nvidiactl ]]; then
+    ready || exit 2
+    /usr/bin/nvidia-modprobe -c 0 -c 255
+fi
+if [[ ! -c /dev/nvidia-modeset ]]; then
+    ready || exit 2
+    /usr/bin/nvidia-modprobe -m
+fi
+if [[ ! -c /dev/nvidia-uvm || ! -c /dev/nvidia-uvm-tools ]]; then
+    ready || exit 2
+    /usr/bin/nvidia-modprobe -u
+fi
+ready || exit 2
+for node in /dev/nvidia0 /dev/nvidiactl /dev/nvidia-modeset /dev/nvidia-uvm /dev/nvidia-uvm-tools; do
+    [[ -c "$node" ]] || { echo "Missing NVIDIA device file: $node" >&2; exit 1; }
+done
+logger -t surface-gpu-node-repair -- 'NVIDIA device files restored and verified' || :

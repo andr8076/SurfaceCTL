@@ -1,0 +1,8 @@
+[Unit]
+Description=Surface lid-closed sleep failure fallback for %i
+After=%i
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/surface-sleep-failure %i
+TimeoutStartSec=30

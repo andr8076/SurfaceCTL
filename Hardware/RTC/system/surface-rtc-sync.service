@@ -1,0 +1,12 @@
+[Unit]
+Description=Surface RTC correction after verified network time synchronization
+After=systemd-timesyncd.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B /usr/lib/surfacectl/rtc-sync/surface-rtc-sync.py
+TimeoutStartSec=40s
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=full
+PrivateTmp=yes

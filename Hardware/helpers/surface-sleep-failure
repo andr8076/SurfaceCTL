@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $EUID -eq 0 ]] || exit 1
+unit=${1:?}
+case "$unit" in
+    systemd-suspend.service|systemd-suspend-then-hibernate.service|systemd-hybrid-sleep.service|systemd-hibernate.service) ;;
+    *) exit 1;;
+esac
+lid_closed() {
+    local label state
+    read -r label state < /proc/acpi/button/lid/LID0/state || return 1
+    [[ $label == state: && $state == closed ]]
+}
+# Do not escalate if the user has reopened the device or lid state is unknown.
+if ! lid_closed; then
+    echo "Surface sleep failure: $unit; lid open or unknown, no power action."
+    exit 0
+fi
+sleep 3
+if ! lid_closed; then
+    echo 'Surface sleep failure: lid reopened, escalation canceled.'
+    exit 0
+fi
+# If another sleep operation is already in progress, let its own failure handler act.
+for service in systemd-suspend.service systemd-hibernate.service systemd-suspend-then-hibernate.service systemd-hybrid-sleep.service; do
+    state=$(systemctl show "$service" -p ActiveState --value)
+    if [[ $state == activating || $state == active || $state == deactivating ]]; then
+        echo "Surface sleep failure: $service already in progress; no competing operation."
+        exit 0
+    fi
+done
+if [[ $unit != systemd-hibernate.service ]]; then
+    echo "Surface sleep failure: $unit failed with lid closed; requesting hibernation."
+    if systemctl --no-block --check-inhibitors=yes hibernate; then
+        exit 0
+    fi
+    echo 'Surface sleep failure: hibernation request rejected.' >&2
+fi
+if ! lid_closed; then
+    echo 'Surface sleep failure: lid reopened, shutdown canceled.'
+    exit 0
+fi
+echo 'Surface sleep failure: hibernation unavailable with lid closed; requesting orderly shutdown.' >&2
+# Respect application inhibitors. Never force a shutdown or bypass an inhibitor.
+systemctl --no-block --check-inhibitors=yes poweroff

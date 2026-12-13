@@ -1,0 +1,15 @@
+#!/bin/sh
+# Keep the detachable Surface keyboard independent of the base GPU.
+unset __NV_PRIME_RENDER_OFFLOAD __NV_PRIME_RENDER_OFFLOAD_PROVIDER __GLX_VENDOR_LIBRARY_NAME
+export DRI_PRIME=pci-0000_00_02_0
+export __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json
+export QSG_RHI_BACKEND=opengl
+export QT_FFMPEG_DECODING_HW_DEVICE_TYPES=,
+export QT_FFMPEG_ENCODING_HW_DEVICE_TYPES=,
+export QT_DISABLE_HW_TEXTURES_CONVERSION=1
+export CUDA_VISIBLE_DEVICES=-1
+export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/intel_icd.json
+case "${1:-}" in
+  --settings) shift; exec /opt/surface-sddm-kboard/bin/kboard-settings "$@" ;;
+  *) exec /opt/surface-sddm-kboard/bin/kboard "$@" ;;
+esac

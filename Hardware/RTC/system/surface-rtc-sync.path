@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch accepted network time samples for Surface RTC correction
+
+[Path]
+PathChanged=/run/systemd/timesync/synchronized
+Unit=surface-rtc-sync.service
+
+[Install]
+WantedBy=multi-user.target

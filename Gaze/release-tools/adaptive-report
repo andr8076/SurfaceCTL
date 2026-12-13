@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+"""Read-only local Gaze development diagnostics. No images or biometric vectors."""
+import argparse, collections, json, pathlib, re, statistics, subprocess, sys
+ANSI=re.compile(r"\x1b\[[0-9;]*m")
+def journal_message(line):
+    """Journald emits non-printable MESSAGE fields as arrays of UTF-8 bytes."""
+    try:
+        m=json.loads(line).get("MESSAGE","")
+        if isinstance(m,str):
+            return m
+        if isinstance(m,list) and all(type(b) is int and 0<=b<=255 for b in m):
+            return bytes(m).decode("utf-8",errors="replace")
+    except (ValueError,TypeError,AttributeError):
+        pass
+    return ""
+
+DECLINE_REASONS = {
+    "encryption-unavailable", "incompatible-model", "invalid-sample",
+    "no-enrollment", "insufficient-confidence", "ambiguous-profile",
+    "insufficient-rgb-confidence", "insufficient-ir-confidence",
+    "insufficient-both-confidence", "confidence-profile-mismatch",
+    "duplicate-master", "queue-full", "collection-interval", "duplicate-candidate",
+}
+
+def candidate_declines(messages):
+    counts=collections.Counter()
+    for message in messages:
+        m=ANSI.sub("",message)
+        if "SurfaceCTL adaptive candidate declined" not in m:
+            continue
+        match=re.search(r'\breason="?([a-z-]+)"?',m)
+        if match and match.group(1) in DECLINE_REASONS:
+            counts[match.group(1)]+=1
+    return counts
+
+GATE_FIELDS = {
+    "configuration": {"eligible", "kde_service", "lock_epoch", "caller_allowed",
+        "local_session", "high_security", "expected_models", "required_liveness",
+        "attention", "physical_sources"},
+    "cameras": {"eligible", "run_rgb", "run_ir", "serial_capture",
+        "expected_rgb", "expected_ir"},
+    "outcome": {"delivered_match", "rgb_verified", "ir_verified", "pair_recent",
+        "suspended", "serial_retry", "collection_selected", "original_pair_recent", "refreshed", "alternative_available"},
+}
+OUTCOMES = {"camera-or-session-ineligible", "no-delivered-match",
+    "both-spectra-required", "pair-time-window", "eligible-pair"}
+
+def eligibility_activity(messages):
+    counts=collections.Counter()
+    latest={}
+    for message in messages:
+        m=ANSI.sub("",message)
+        match=re.search(r'SurfaceCTL adaptive eligibility (configuration|cameras|outcome)\b',m)
+        if not match:
+            continue
+        kind=match.group(1)
+        fields={k:v=="true" for k,v in re.findall(r'\b([a-z_]+)=(true|false)\b',m)
+            if k in GATE_FIELDS[kind]}
+        if kind=="configuration":
+            # Never mix outcomes from a previous attempt into the latest request.
+            latest={}
+        latest[kind]=fields
+        if kind=="outcome":
+            result=re.search(r'\boutcome="?([a-z-]+)"?',m)
+            if result and result.group(1) in OUTCOMES:
+                counts[result.group(1)]+=1
+                latest["result"]=result.group(1)
+    return counts,latest
+
+def learning_activity(messages):
+    counts=collections.Counter()
+    for message in messages:
+        m=ANSI.sub("",message)
+        if "Face auth requested" in m:
+            if "surface=ScreenLock" in m: counts["lockscreen_requests"]+=1
+            if "surface=Direct" in m: counts["direct_requests"]+=1
+            if "surface=Elevation" in m: counts["elevation_requests"]+=1
+        if "RGB stream never brightened" in m: counts["dark_rgb_events"]+=1
+        if "encrypted candidate pair quarantined" in m: counts["candidate_writes"]+=1
+        if "SurfaceCTL adaptive sample selection: evaluating verified alternative" in m: counts["alternative_evaluations"]+=1
+        if "SurfaceCTL adaptive enrollment skipped:" in m: counts["storage_warnings"]+=1
+    return counts
+
+def summarize(messages):
+    groups=collections.defaultdict(list)
+    admitted=collections.Counter()
+    legacy=0
+    for message in messages:
+        m=ANSI.sub("",message)
+        if "SurfaceCTL adaptive inference admission" in m:
+            label=re.search(r'\bstrategy="?([a-z-]+)"?',m)
+            admitted[label.group(1) if label else "legacy"]+=1
+        if "SurfaceCTL inference admission summary" not in m:
+            continue
+        label=re.search(r'\bstrategy="?([a-z-]+)"?',m)
+        if not label:
+            legacy+=1
+            continue
+        fields={k:int(v) for k,v in re.findall(r'\b(frames|inference_slots|elapsed_ms|wait_ms|run_ms|optional_admitted|optional_skipped)=(\d+)\b',m)}
+        if not {"frames","elapsed_ms","wait_ms","run_ms"}.issubset(fields):
+            continue
+        groups[label.group(1)].append(fields)
+    return admitted,groups,legacy
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--since",default="today",help="journal time range, default today")
+    args=parser.parse_args()
+    p=subprocess.run(["journalctl","-u","gazed","--since",args.since,"--no-pager","-o","json","--output-fields=MESSAGE"],capture_output=True,text=True,timeout=30)
+    if p.returncode:
+        raise SystemExit(p.stderr.strip() or "Cannot read Gaze journal")
+    messages=[m for line in p.stdout.splitlines() if (m:=journal_message(line))]
+    admitted,groups,legacy=summarize(messages)
+    print("SurfaceCTL Gaze: adaptive diagnostics")
+    for flag in ("adaptive-enrollment","adaptive-inference"):
+        path=pathlib.Path("/etc/gaze",flag+".enabled")
+        try: enabled=path.read_text().strip()=="enabled"
+        except OSError: enabled=False
+        print(f"{flag}: {'enabled' if enabled else 'disabled'}")
+    for strategy,count in sorted(admitted.items()):
+        print(f"{strategy}: {count} admission decisions")
+    if not groups:
+        print("No new-format completed inference summaries in this range.")
+    for strategy,rows in sorted(groups.items()):
+        frames=sum(r["frames"] for r in rows)
+        median=statistics.median(r["elapsed_ms"] for r in rows)
+        avg=sum(r["run_ms"] for r in rows)/frames if frames else 0
+        wait=sum(r["wait_ms"] for r in rows)/frames if frames else 0
+        print(f"{strategy}: {len(rows)} completed capture phases, {frames} frames, median phase {median:.0f} ms, mean processing {avg:.1f} ms/frame, mean queue wait {wait:.1f} ms/frame")
+        measured=[r for r in rows if {"optional_admitted","optional_skipped"}.issubset(r)]
+        if measured:
+            accepted=sum(r["optional_admitted"] for r in measured)
+            skipped=sum(r["optional_skipped"] for r in measured)
+            print(f"  Optional inference: {accepted} admitted, {skipped} skipped ({len(measured)} instrumented phases)")
+    if legacy: print(f"{legacy} legacy summaries excluded from timing comparison.")
+    print("Phase time includes capture and teardown; not a successful-unlock latency measurement.")
+    activity=learning_activity(messages)
+    print("Learning activity (events, not counts of successful unlocks):")
+    print(f"  Lock-screen requests: {activity['lockscreen_requests']}; direct tests: {activity['direct_requests']}; elevation requests: {activity['elevation_requests']}")
+    print(f"  Dark RGB events: {activity['dark_rgb_events']}; new quarantined pairs: {activity['candidate_writes']}; storage warnings: {activity['storage_warnings']}")
+    print(f"  Verified alternatives evaluated: {activity['alternative_evaluations']}")
+    print("Only eligible strong dual-camera lock-screen matches can produce new samples.")
+    declines=candidate_declines(messages)
+    if declines:
+        print("Candidate collection declines:")
+        for reason,count in sorted(declines.items()):
+            print(f"  {reason}: {count}")
+    else:
+        print("No candidate-quality decline events recorded in this time range.")
+    outcomes,latest=eligibility_activity(messages)
+    print("Learning eligibility:")
+    if not latest:
+        print("  No eligibility trace recorded in this time range.")
+    else:
+        for kind in ("configuration","cameras","outcome"):
+            if kind in latest:
+                print("  Latest "+kind+": "+", ".join(f"{key}={'yes' if val else 'no'}"
+                    for key,val in sorted(latest[kind].items())))
+        if "result" in latest:
+            print("  Latest outcome: "+latest["result"])
+        for reason,count in sorted(outcomes.items()):
+            print(f"  {reason}: {count}")
+    print("An empty queue alone is not evidence that learning is broken.")
+    print("Quarantine status:",flush=True)
+    subprocess.run([str(pathlib.Path(__file__).with_name("adaptive-enrollment")),"status"],check=True)
+if __name__=="__main__":
+    main()

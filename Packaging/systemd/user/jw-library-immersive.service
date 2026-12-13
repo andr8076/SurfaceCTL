@@ -1,0 +1,6 @@
+[Unit]
+Description=Hide Android navigation controls in JW Library
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B /usr/lib/surfacectl/integrations/jw-library/jw-library-immersive.py
+TimeoutStartSec=10

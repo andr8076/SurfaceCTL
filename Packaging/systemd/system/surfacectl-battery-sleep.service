@@ -1,0 +1,21 @@
+[Unit]
+Description=Restore Surface battery default before sleep
+Before=sleep.target
+StopWhenUnneeded=yes
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/python3 -I -B /usr/local/libexec/surfacectl-battery.py sleep-pre
+ExecStop=/usr/bin/python3 -I -B /usr/local/libexec/surfacectl-battery.py sleep-post
+TimeoutStartSec=45
+TimeoutStopSec=15
+RuntimeDirectory=surfacectl-battery
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=full
+UMask=0077
+[Install]
+WantedBy=sleep.target

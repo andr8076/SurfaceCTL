@@ -1,0 +1,12 @@
+[Unit]
+Description=SurfaceCTL Power official Arch repository maintenance
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemd-inhibit --what=sleep:shutdown --mode=block --who=SurfaceCTL-Power --why=Package-maintenance /usr/bin/python3 -I /usr/local/libexec/surfacectl-maintenance.py
+TimeoutStartSec=infinity
+StateDirectory=surfacectl-power
+StateDirectoryMode=0755
+UMask=0022

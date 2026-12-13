@@ -1,0 +1,15 @@
+[Unit]
+Description=SurfaceCTL internal display lid guard
+After=plasma-kwin_wayland.service plasma-plasmashell.service
+PartOf=graphical-session.target
+ConditionEnvironment=WAYLAND_DISPLAY
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/surfacectl/power/lid-display/surface-lid-display
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=graphical-session.target

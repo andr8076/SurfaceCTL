@@ -1,0 +1,11 @@
+[Unit]
+Description=Restore Surface Book NVIDIA device files after reconnect
+ConditionPathExists=/sys/bus/pci/devices/0000:02:00.0/driver
+ConditionPathExists=!/run/surface-gpu-blocked
+ConditionPathExists=!/run/surface-gpu-update-reboot-required
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/flock -w 15 /run/surface-dtx-gpu.lock /usr/local/libexec/surface-gpu-ensure-nodes
+SuccessExitStatus=2
+TimeoutStartSec=30
