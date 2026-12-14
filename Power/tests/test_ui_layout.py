@@ -1,7 +1,7 @@
 import os
 import unittest
 os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
-from PySide6.QtWidgets import QApplication,QWidget,QVBoxLayout
+from PySide6.QtWidgets import QApplication,QWidget
 from ui_layout import status_grid,status_row
 
 class LayoutTests(unittest.TestCase):

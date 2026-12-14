@@ -92,7 +92,7 @@ for marker in "$learn" "$schedule"; do
 done
 [[ -f "$latency" && $(cat "$latency") == enabled ]]
 [[ -f "$threads" && ! -L "$threads" && $(stat -c '%u:%a' "$threads") == "0:644" && $(cat "$threads") == enabled ]]
-for attempt in {1..10}; do
+for _ in {1..10}; do
     [[ ! -e "$pending" ]] && break
     sleep 1
 done

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Read-only local Gaze development diagnostics. No images or biometric vectors."""
-import argparse, collections, json, pathlib, re, statistics, subprocess, sys
+import argparse, collections, json, pathlib, re, statistics, subprocess
 ANSI=re.compile(r"\x1b\[[0-9;]*m")
 def journal_message(line):
     """Journald emits non-printable MESSAGE fields as arrays of UTF-8 bytes."""

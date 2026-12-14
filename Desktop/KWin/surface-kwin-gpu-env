@@ -1,0 +1,16 @@
+#!/bin/sh
+# Create colon-free Intel DRM paths for KWin's KWIN_DRM_DEVICES.
+set -eu
+runtime=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+[ -d "$runtime" ] || exit 0
+dir=$runtime/surface-gpu
+mkdir -p -m0700 "$dir"
+for kind in card render; do
+    src=/dev/dri/by-path/pci-0000:00:02.0-$kind
+    dst=$dir/intel-$kind
+    if resolved=$(readlink -e "$src"); then
+        ln -sfn "$resolved" "$dst"
+    else
+        rm -f -- "$dst"
+    fi
+done

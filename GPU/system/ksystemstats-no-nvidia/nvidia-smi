@@ -1,0 +1,3 @@
+#!/bin/sh
+# SurfaceCTL: keep KDE KSystemStats from polling NVIDIA and waking the dGPU.
+exit 1

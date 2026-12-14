@@ -23,6 +23,8 @@ for pair in "kde-output-device-v2 device" "kde-output-management-v2 management";
     wayland-scanner private-code "$protocols/$1.xml" "$2.c"
 done
 python3 generate.py
+# Word splitting is required so pkg-config's flags become separate arguments.
+# shellcheck disable=SC2046
 cc -std=c11 -O2 -Wall -Wextra -Wno-unused-parameter recovery.c device.c management.c $(pkg-config --cflags --libs wayland-client) -lm -o recovery.new
 ./recovery.new --self-test
 mv recovery.new recovery

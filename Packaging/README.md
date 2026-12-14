@@ -1,6 +1,6 @@
 # Packaging
 
-This directory contains staged systemd unit source definitions. Nothing here has been installed from this checkout.
+This directory contains staged systemd unit source definitions. The per-module installers installed equivalent units on the reference machine on 2026-12-14; this Packaging tree itself was not copied wholesale.
 
 User units point to shared `/usr/lib/surfacectl` code paths and run in each account's user manager. Preferences and learning state remain per account under XDG paths. System units provide machine-wide services. Do not copy or enable the captured service tree wholesale.
 

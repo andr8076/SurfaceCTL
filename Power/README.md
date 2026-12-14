@@ -1,6 +1,6 @@
 # SurfaceCTL — v0.1 development preview
 
-Current staging note: global runtime changes are source-only. The install/remove commands and owner-specific setup notes below describe the earlier deployment and are not current instructions for this staged copy; installer conversion is a later phase.
+Live migration note: the global Power UI/daemon and the root battery/HWP/maintenance/AUR helpers were installed on the reference machine on 2026-12-14. The old user-local unit, launcher and source-tree service were backed up and removed. Use `sudo ./install-global.sh --install` for a new machine, and install the administrator helpers separately. Historical setup notes below describe earlier deployments and are not current migration instructions.
 
 Read-only native Qt interface and testable policy engine for Surface Book 3.
 No service, sleep configuration, package updates, battery writes or automatic actions are enabled.
@@ -26,7 +26,7 @@ KDE's competing automatic idle suspension has been disabled for AC, Battery and 
 Charger-aware suspend-then-hibernate requires administrator installation of the generated 90-surfacectl-power.conf into /etc/systemd/sleep.conf.d/. The daemon refuses that action if the effective configuration differs from the saved timer. Regenerate/apply again after changing the unplug timer. Maintenance and charge targets are not implemented. If maintenance is selected the daemon blocks the planned action instead of silently skipping maintenance.
 
 ## v0.4 — maintenance coordination
-The user-level maintenance client and Settings interval are installed. The root-owned worker, fixed service and narrowly scoped polkit rule are staged in maintenance/. They have not been installed in system directories. Automatic updates remain disabled. The root worker checks AC, a locked active local session belonging to a wheel administrator, package lock and free storage, and runs a full official-repository update under a sleep/shutdown inhibitor. Unattended Arch upgrades can require manual intervention; no AUR, Steam, Flatpak or automatic reboot is included.
+The user-level maintenance client and Settings interval are installed. The root-owned worker, fixed service and narrowly scoped polkit rule are installed in system directories on the reference machine (migrated 2026-12-14). Automatic updates remain opt-in. The root worker checks AC, a locked active local session belonging to a wheel administrator, package lock and free storage, and runs a full official-repository update under a sleep/shutdown inhibitor. Unattended Arch upgrades can require manual intervention; no automatic reboot is included.
 
 Administrator installation (review files first): install maintenance/root_worker.py as /usr/local/libexec/surfacectl-maintenance.py (root owned, 0755), maintenance/surfacectl-maintenance.service into /etc/systemd/system/ (0644), and maintenance/49-surfacectl-maintenance.rules into /etc/polkit-1/rules.d/ (0644), then reload the system manager. Do not enable maintenance until authorization from the actual user service and hardware sleep/resume have been checked. The rule only permits the fixed unit start from an active local wheel administrator; it does not authorize arbitrary units or commands.
 
@@ -83,17 +83,17 @@ Surface Book 3 firmware 10.600.139 only. Default leaves the original controller
 preference unmanaged. Balanced requests the firmware's native balancing hint;
 Automatic adds tablet-preservation decisions. Select Default before detaching
 to leave Microsoft’s original tablet-preservation strategy in control. Entry and continuation limits
-are configurable under Battery → Advanced battery settings. Defaults are 20% entry / 15% release
-with 5 percentage points hysteresis, and a 10% tablet reserve. A zero user cutoff removes that user
-limit; a separate 6% emergency floor remains in both daemon and root helper. Below 15% is
-unvalidated. On AC, unknown attachment, sleep or shutdown the override is released. GPU launch
+are configurable under Battery → Advanced battery settings. Defaults are a 15% minimum with
+5 percentage points hysteresis (20% entry / 15% release) and a 10% tablet reserve. A zero user
+cutoff removes that user limit; a separate 6% emergency floor remains in both daemon and root
+helper. Sustained below-15% operation is unvalidated. On AC, unknown attachment, sleep or shutdown the override is released. GPU launch
 reserve is unchanged. The fixed root helper
 temporarily loads the signed SSAM diagnostic module, verifies capability 2 and
 preference readback, and unloads the module if it loaded it. No arbitrary SSAM
 requests are exposed. A root runtime record tracks override ownership and errors.
-Sleep, shutdown, and idle-session restoration are staged as machine-wide service
-sources; the timer restores firmware policy when seat0 has no active local user.
-They are not deployed on the live device. Sudden power loss or a controller
+Sleep, shutdown, and idle-session restoration are installed as machine-wide
+services; the timer restores firmware policy when seat0 has no active local user.
+They were deployed on the reference machine on 2026-12-14. Sudden power loss or a controller
 failure can still prevent restoration. No charging preference or fixed discharge ratio is implemented.
 
 
@@ -130,16 +130,16 @@ launches may be missed. State lives under ~/.local/state/surfacectl/cache.
 The existing surfacectl-power service and helper identifiers remain for compatibility.
 
 ### NVIDIA recovery after keyboard power loss
-Install the fixed root recovery timer with `sudo ~/Projects/SurfaceCTL/Power/gpu-recovery/install.sh`. The timer reads the current boot's NVIDIA fault history and distinguishes physical detachment, battery/power recovery, surviving GPU clients, native hotplug, and reboot-required faults. It never forces module unload, resets hardware, kills programs or reboots. It makes one guarded bind attempt only for an existing unbound, verified endpoint without a fatal bus-loss/reboot Xid, with stable attached base, restored PCIe link, AC and at least 20% keyboard charge, and no detected GPU client. Missing endpoints rely on native hotplug. Xid 79 / Xid 154 reboot-required events quarantine NVIDIA for the current boot; controlled game launches use Intel, and affected applications are identified for normal closure. Existing GPU contexts cannot be migrated. This is separate from the configurable low-battery reserve. Existing driver/graphics-update and DTX locks remain enforced. No healthy GPU wake or nvidia-smi polling.
+Install the fixed root recovery timer with `sudo ./gpu-recovery/install.sh` from this module directory. The timer reads the current boot's NVIDIA fault history and distinguishes physical detachment, battery/power recovery, surviving GPU clients, native hotplug, and reboot-required faults. It never forces module unload, resets hardware, kills programs or reboots. It makes one guarded bind attempt only for an existing unbound, verified endpoint without a fatal bus-loss/reboot Xid, with stable attached base, restored PCIe link, AC and at least 20% keyboard charge, and no detected GPU client. Missing endpoints rely on native hotplug. Xid 79 / Xid 154 reboot-required events quarantine NVIDIA for the current boot; controlled game launches use Intel, and affected applications are identified for normal closure. Existing GPU contexts cannot be migrated. This is separate from the configurable low-battery reserve. Existing driver/graphics-update and DTX locks remain enforced. No healthy GPU wake or nvidia-smi polling.
 
 ### Charging performance threshold
 
 Settings → Battery → Charging performance: enabled by default, 30%. While AC is connected and combined attached battery charge is below the threshold, SurfaceCTL holds the Power Saver profile through the existing power-profiles daemon. At or above the threshold it releases the hold and restores the configured KDE AC profile if no other application holds a profile. Unplugging releases the hold and returns to normal KDE battery policy. Disabling the option releases its hold; the setting does not alter charge limits or GPU reserve rules.
 
 ### Battery arbitration recovery (2026-12-12)
-On SAM 10.600.139, a live 0 → 1 → 0 test verified readback and actual shared discharge, then restoration of neutral firmware policy. SurfaceCTL now records original preference 0 or 2, restores that preference on release/sleep/shutdown, recognizes controller reset to 0, and rejects other unknown states or unowned preference 1. Failed activation retries back off to five minutes; safety releases take priority. The 55% entry / 50% exit guard remains. Lower-charge operation and long-duration behavior are not yet validated.
+On SAM 10.600.139, a live 0 → 1 → 0 test verified readback and actual shared discharge, then restoration of neutral firmware policy. SurfaceCTL now records original preference 0 or 2, restores that preference on release/sleep/shutdown, recognizes controller reset to 0, and rejects other unknown states or unowned preference 1. Failed activation retries back off to five minutes; safety releases take priority. This replaced the earlier fixed 55% entry / 50% exit guard with the configurable thresholds below. Lower-charge operation and long-duration behavior are not yet fully validated.
 
-Live validation: installed helper hash matched the source. Normal daemon stop restored preference 0, start reacquired preference 1. Direct sleep-pre/sleep-post hook test restored 0, blocked balancing while sleeping, and cleared the sleeping flag without suspending the machine. Real suspend/hibernate, AC transitions, shutdown, and below-50% balancing remain to be tested.
+Live validation: installed helper hash matched the source. Normal daemon stop restored preference 0, start reacquired preference 1. Direct sleep-pre/sleep-post hook test restored 0, blocked balancing while sleeping, and cleared the sleeping flag without suspending the machine. Real suspend/hibernate, AC transitions, shutdown and long-duration behavior remain to be tested.
 
 ### Configurable arbitration thresholds
 Eight live preference/readback/restoration probes (112 samples) passed between 49% and 15%;

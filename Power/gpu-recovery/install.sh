@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -eEuo pipefail
+rc=0
 trap 'rc=$?; echo "Recovery installation failed at line $LINENO (exit $rc)" >&2; exit "$rc"' ERR
 [[ $EUID -eq 0 ]] || { echo 'Run with sudo'; exit 1; }
 [[ $(cat /sys/class/dmi/id/product_sku) == Surface_Book_3_1899 ]] || { echo "Unsupported Surface model" >&2; exit 1; }

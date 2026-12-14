@@ -11,7 +11,7 @@ if [ ! -e /run/surface-gpu-recovery/reboot-required ] && [ ! -e /run/surface-gpu
    [ "$(cat "$gpu/device" 2>/dev/null)" = 0x1f36 ] &&
    [ "$(basename "$(readlink "$gpu/driver" 2>/dev/null)")" = nvidia ]; then
     reserve=/usr/lib/surfacectl/power/gpu_reserve.py
-    if [ ! -r "$reserve" ] || ! /usr/bin/python3 -I -B "$reserve"; then
+    if [ ! -r "$reserve" ] || ! /usr/bin/python3 -B "$reserve"; then
         logger -t surface-steam-gpu -- "NVIDIA launch refused: keyboard battery reserve (app ${SteamAppId:-unknown})" || :
         exit 1
     fi

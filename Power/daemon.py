@@ -5,7 +5,7 @@ import subprocess
 import time
 from pathlib import Path
 from dataclasses import asdict
-from backend import snapshot, run, locked, owns_active_local_session
+from backend import snapshot, run, owns_active_local_session
 from configuration import load
 from policy import PowerPolicy, inactive
 from maintenance_client import evaluate as maintenance_evaluate, request as maintenance_request

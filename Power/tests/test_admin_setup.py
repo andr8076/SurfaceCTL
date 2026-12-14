@@ -3,8 +3,6 @@ import runpy
 from pathlib import Path
 from unittest.mock import patch
 from daemon import blockers
-from sleep_setup import helper_available
-from configuration import DEFAULTS
 ROOT = Path(__file__).resolve().parents[1]
 class AdminTests(unittest.TestCase):
     def test_fixed_config(self):

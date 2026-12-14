@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from configuration import DEFAULTS
 from extra_maintenance import steam_gate
-from steam_maintenance import read_apps, App, fields, update, refresh
+from steam_maintenance import read_apps, App, update
 
 class SteamTests(unittest.TestCase):
     def test_existing_games(self):

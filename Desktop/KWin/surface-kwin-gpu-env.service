@@ -1,0 +1,12 @@
+[Unit]
+Description=Prepare Intel-only KWin GPU device paths
+Before=plasma-kwin_wayland.service
+After=basic.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/surface-kwin-gpu-env
+
+[Install]
+WantedBy=plasma-kwin_wayland.service

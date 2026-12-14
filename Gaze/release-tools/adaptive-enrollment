@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Read or discard SurfaceCTL Gaze's quarantined, untrusted candidate samples."""
-import datetime, getpass, json, os, subprocess, sys
+import datetime, getpass, json, subprocess, sys
 service = "com.gundulabs.Gaze"
 path = "/com/gundulabs/Gaze"
 user = getpass.getuser()

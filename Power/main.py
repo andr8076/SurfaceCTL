@@ -47,7 +47,7 @@ def main():
     from PySide6.QtCore import QTimer, Qt, QProcess
     from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout,
-        QLabel, QProgressBar, QPushButton, QTabWidget, QFrame)
+        QLabel, QProgressBar, QPushButton, QTabWidget)
     from datetime import datetime
     import extra_maintenance as extra
     from maintenance_client import evaluate as maintenance_evaluate, read_status

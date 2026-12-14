@@ -1,0 +1,12 @@
+[Unit]
+Description=SurfaceCTL Flatpak, AUR and Steam maintenance
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/usr/lib/surfacectl/power
+ExecStart=/usr/bin/systemd-inhibit --what=sleep:shutdown --mode=block --who=SurfaceCTL-Power --why=Additional-maintenance /usr/bin/python3 -u /usr/lib/surfacectl/power/extra_maintenance.py
+TimeoutStartSec=2h
+UMask=0077
+NoNewPrivileges=yes

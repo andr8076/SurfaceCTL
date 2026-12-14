@@ -17,11 +17,13 @@ A modular collection of Linux hardware management and desktop integration tools 
 
 ## Runtime conversion
 
-Source code and service definitions in this repository are being converted to shared system paths. Desktop agents and preferences remain scoped to each account; shared hardware actions are guarded to the active local session. The work is staged and has not been installed on the live Surface. Original project-specific plugin IDs are retained for compatibility. See [packaging notes](Packaging/README.md) and [reference hardware](Profiles/SurfaceBook3/README.md).
+Source code and service definitions in this repository are being converted to shared system paths. Desktop agents and preferences remain scoped to each account; shared hardware actions are guarded to the active local session. The first global migration was completed on the reference Surface on 2026-12-14; the old source tree is retained as rollback. Original project-specific plugin IDs are retained for compatibility. See [packaging notes](Packaging/README.md) and [reference hardware](Profiles/SurfaceBook3/README.md).
 
 ## Status
 
-Initial source inventory and global runtime conversion, not a supported release. Installation methods are deliberately deferred. Existing per-module installer files have not yet been audited against the converted runtime and should not be used from this checkout. No universal installer is provided.
+First live migration completed on 2026-12-14 for the shared modules in this checkout. Global installers and disposable-root `--stage` checks remain the supported workflow; historical per-user installers must not be used as migration instructions. No universal installer is provided. Use [the global migration runbook](Documentation/GLOBAL-INSTALL.md); the old source tree is retained as rollback.
+
+Local review status: 176 Power and Tablet unit tests pass, Python/shell/JSON syntax checks are clean, and the staged native components build against the current KDE/Qt stack. These checks do not replace the live hardware and installer validation listed in the publication checklist.
 
 Third-party modifications are maintained as patches against the exact upstream commits in Upstream/manifest.json. Upstream licenses and attribution apply; new original code licensing requires owner approval before publication.
 
@@ -29,4 +31,4 @@ No enrollment data, personal runtime settings, logs, models or compiled binaries
 
 ## Architecture direction
 
-SurfaceCTL targets independent system-wide module installations with shared hardware services and globally installed per-user desktop agents. Each module has its own installer and removal procedure; there is no umbrella installer. See [multi-user architecture](Documentation/SYSTEM-ARCHITECTURE.md). The current repository is a migration snapshot, not yet a multi-user installer.
+SurfaceCTL targets independent system-wide module installations with shared hardware services and globally installed per-user desktop agents. Each module has its own installer and removal procedure; there is no umbrella installer. See [multi-user architecture](Documentation/SYSTEM-ARCHITECTURE.md). The current repository is a migration snapshot; the first global deployment is complete on the reference machine, with uninstall, rollback and second-account validation still pending.

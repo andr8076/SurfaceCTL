@@ -1,4 +1,3 @@
-import os
 import runpy
 import unittest
 from pathlib import Path

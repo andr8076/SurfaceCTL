@@ -7,11 +7,36 @@ owner="${1:-}"
 id "$owner" >/dev/null
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 if systemctl is-active --quiet surfacectl-maintenance.service; then echo "Maintenance running; try again once it completes"; exit 1; fi
-# Reuse the validated fixed-purpose helper, never copy a writable user config into /etc.
-timer="$(/usr/bin/python3 -I -c 'import json; from pathlib import Path; p=Path("settings.json"); v=json.loads(p.read_text()).get("unplug_delay_minutes",30) if p.exists() else 30; assert type(v) is int and 1 <= v <= 1440; print(v)')"
+# Read only the validated timer value from the owner's config (or the legacy
+# checkout setting); never copy a writable user file into /etc.
+timer="$(/usr/bin/python3 -I - "$owner" <<'PY'
+import json
+import pwd
+import sys
+from pathlib import Path
+
+home = Path(pwd.getpwnam(sys.argv[1]).pw_dir)
+candidates = (
+    home / ".config" / "surfacectl" / "power.json",
+    home / "Projects" / "SurfaceCTL" / "Power" / "settings.json",
+)
+value = 30
+for path in candidates:
+    try:
+        data = json.loads(path.read_text())
+        if isinstance(data, dict) and "unplug_delay_minutes" in data:
+            value = data["unplug_delay_minutes"]
+            break
+    except (OSError, ValueError):
+        continue
+assert type(value) is int and 1 <= value <= 1440
+print(value)
+PY
+)"
 install -Dm755 admin/surfacectl-sleep-config /usr/local/libexec/surfacectl-sleep-config
 install -Dm644 admin/org.surfacectl.power.sleep-config.policy /usr/share/polkit-1/actions/org.surfacectl.power.sleep-config.policy
 install -Dm644 maintenance/surfacectl-maintenance.service /etc/systemd/system/surfacectl-maintenance.service
+install -Dm644 maintenance/80-surface-background-priority.conf /etc/systemd/system/surfacectl-maintenance.service.d/80-surface-background-priority.conf
 tmp="$(mktemp -d)"
 trap 'rm -rf -- "$tmp"' EXIT
 sed "s/@SURFACECTL_OWNER@/$owner/g" maintenance/root_worker.py > "$tmp/root_worker.py"

@@ -1,0 +1,20 @@
+# Python bytecode and test caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local build products and logs
+build/
+build-*/
+dist/
+CMakeCache.txt
+CMakeFiles/
+*.o
+*.so
+*.log
+*.tmp
+
+# Local user/runtime settings and generated state
+settings.json

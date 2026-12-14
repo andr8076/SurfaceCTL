@@ -6,6 +6,7 @@ if systemctl is-active --quiet surfacectl-maintenance.service; then
 fi
 rm -f -- /etc/systemd/sleep.conf.d/90-surfacectl-power.conf \
     /etc/systemd/system/surfacectl-maintenance.service \
+    /etc/systemd/system/surfacectl-maintenance.service.d/80-surface-background-priority.conf \
     /etc/polkit-1/rules.d/49-surfacectl-maintenance.rules \
     /usr/local/libexec/surfacectl-maintenance.py \
     /usr/local/libexec/surfacectl-sleep-config \

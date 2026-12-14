@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""SurfaceCTL Cache 0.2 experimental planner. No automatic prefetch."""
-import argparse, collections, json, os, re, stat, subprocess, time
+"""SurfaceCTL cache planner: bounded, policy-controlled application prefetch."""
+import collections, os, re, subprocess
 from pathlib import Path
 import cache_resources as v1
 

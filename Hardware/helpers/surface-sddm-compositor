@@ -1,7 +1,8 @@
 #!/bin/sh
 set -eu
 unset __NV_PRIME_RENDER_OFFLOAD __NV_PRIME_RENDER_OFFLOAD_PROVIDER __GLX_VENDOR_LIBRARY_NAME
-export KWIN_DRM_DEVICES="$(readlink -f /dev/dri/by-path/pci-0000:00:02.0-card)"
+KWIN_DRM_DEVICES="$(readlink -f /dev/dri/by-path/pci-0000:00:02.0-card)"
+export KWIN_DRM_DEVICES
 test -c "$KWIN_DRM_DEVICES"
 export DRI_PRIME=pci-0000_00_02_0
 export __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json

@@ -6,13 +6,15 @@ Decision: install each SurfaceCTL module once per computer, independently. All e
 
 | Path | Purpose |
 | --- | --- |
-| /usr/lib/surfacectl/ | Shared root-owned application code and executables |
+| /usr/lib/surfacectl/ | Shared root-owned application code and executables, including the patched DTX user daemon |
 | /usr/bin/ | Public CLI and UI launchers |
 | /usr/lib/systemd/system/ | Machine-wide services |
 | /usr/lib/systemd/user/ | Globally available per-user session services |
+| /etc/systemd/user/ | Global user-session drop-ins and enablement, including Intel-only KWin |
 | /usr/share/applications/ | Shared desktop launchers |
 | /usr/share/plasma/plasmoids/ | Shared Plasma widgets |
 | /usr/share/kwin/scripts/ | Shared KWin scripts |
+| XDG_RUNTIME_DIR/surface-gpu/ | Colon-free Intel DRM paths prepared before KWin starts |
 | /etc/surfacectl/ | Administrator-controlled machine policy |
 | /var/lib/surfacectl/ | Persistent machine state |
 | /run/surfacectl/ | Ephemeral machine state |
@@ -57,4 +59,4 @@ Migration is performed one implementation at a time in the staging checkout. Fir
 
 ## Status
 
-Architecture accepted; source conversion is staged and not deployed. Shared-path and active-session behavior has been prepared for Tablet, RTC Sync, Display Recovery, Lid Display, GPU control, Power, Gaze cue, utilities and integrations. Desktop plugins are account-neutral and operate within each user's own session. Power still uses one active user-session process as the machine writer; a separate machine manager remains future work. Package maintenance now targets active local wheel administrators. The Gaze authentication daemon is external to this repository. The Waydroid system setup is shared while app data is per user on the reference device; multi-session container behavior still needs validation. Packaging files are source definitions only; no live service was replaced.
+Architecture accepted. First live migration completed on 2026-12-14 for Tablet, RTC Sync, Display Recovery, Lid Display, Power, GPU control/widget, Gaze cue, utilities, JW Library, KWin scripts, Steam, KBoard and TouchSwipe. Global installers and non-root `--stage` checks are documented in [GLOBAL-INSTALL.md](GLOBAL-INSTALL.md). Desktop plugins are account-neutral and operate within each user's own session. Power still uses one active user-session process as the machine writer; a separate machine manager remains future work. Package maintenance now targets active local wheel administrators. The Gaze authentication daemon is external to this repository. The Waydroid system setup is shared while app data is per user on the reference device; multi-session container behavior and uninstall/rollback still need validation. The old source tree is retained as rollback.

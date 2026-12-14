@@ -1,5 +1,4 @@
 import unittest
-from unittest.mock import Mock
 from configuration import DEFAULTS, validate
 from charge_profile import ChargeProfile, APP, charge_percent
 

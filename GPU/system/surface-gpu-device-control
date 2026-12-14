@@ -28,4 +28,4 @@ fi
 if [[ $1 == block ]]; then
     /usr/bin/systemctl start "surface-gpu-block-cleanup@${PKEXEC_UID}.service"
 fi
-exec /usr/local/libexec/surface-gpu-device-block "$1"
+exec /usr/local/libexec/surface-gpu-device-block "$1" "$PKEXEC_UID"

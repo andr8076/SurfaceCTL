@@ -4,7 +4,7 @@ from pathlib import Path
 import cache_resources as resources
 import cache_planner as planner
 from configuration import load
-from backend import run, power, locked
+from backend import run, power
 
 BASE=Path(__file__).resolve().parent
 STATE=Path(os.environ.get("XDG_STATE_HOME", str(Path.home()/".local/state")))/"surfacectl"/"cache"

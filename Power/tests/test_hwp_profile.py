@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import patch, Mock
 import runpy
 from pathlib import Path
-from hwp_profile import desired, HwpProfile
+from hwp_profile import desired
 
 class HwpTests(unittest.TestCase):
     def test_only_performance(self):

@@ -1,11 +1,9 @@
 """Qt policy controls with explicit administrator approval for system settings."""
 from PySide6.QtCore import QProcess, QTimer
-from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGroupBox,
-    QFormLayout, QLabel, QCheckBox, QSpinBox, QComboBox, QPushButton, QMessageBox, QScrollArea, QTabWidget, QFrame, QGridLayout)
+from PySide6.QtWidgets import (QWidget, QVBoxLayout, QFormLayout, QCheckBox, QComboBox, QPushButton, QMessageBox, QTabWidget, QFrame, QGridLayout)
 from configuration import DEFAULTS, ACTIONS, save, validate
 from sleep_setup import HELPER, helper_available
 from extra_maintenance import available
-from ui_layout import WrapLabel
 from power_widgets import Card, ModeSelector, TouchSpinBox, scroll_page, label
 from battery_policy import INSTALLED
 from battery_explanation import MODES, RANGE_NOTE, SCOPE_NOTE

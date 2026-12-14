@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Allowlisted application resource discovery for SurfaceCTL."""
-import argparse, collections, fcntl, glob, json, os, re, signal, stat, subprocess, time
+import glob, json, os, re, stat, time
 from pathlib import Path
 VERSION="0.1.0-observe"
 MIB=1024**2

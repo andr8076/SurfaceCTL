@@ -1,0 +1,192 @@
+--- a/etc/surface-dtx/detach.sh
++++ b/etc/surface-dtx/detach.sh
+@@ -5,11 +5,19 @@
+ guard=surface-dtx-blocked
+ notify() {
+     logger -t surface-detach -- "$1: $2"
++    # Notify the active local seat0 user, not a fixed account.
++    _session=$(/usr/bin/loginctl show-seat seat0 -p ActiveSession --value 2>/dev/null || true)
++    [ -n "$_session" ] || return 0
++    _uid=$(/usr/bin/loginctl show-session "$_session" -p User --value 2>/dev/null || true)
++    [ -n "$_uid" ] || return 0
++    _user=$(/usr/bin/id -nu "$_uid" 2>/dev/null) || return 0
++    _runtime="/run/user/$_uid"
++    [ -S "$_runtime/bus" ] || return 0
+     # Transient popups; Plasma ignores expiry for critical urgency, so schedule a close.
+     duration=5000
+     urgency=1
+     if [ "$3" = critical ]; then duration=10000; urgency=2; fi
+-    timeout 4s runuser -u andr8076 -- env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus /bin/sh -c '
++    timeout 4s /usr/bin/runuser -u "$_user" -- env XDG_RUNTIME_DIR="$_runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$_runtime/bus" /bin/sh -c '
+         owner=$(/usr/bin/qdbus6 org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.GetNameOwner org.freedesktop.Notifications) || exit 1
+         reply=$(/usr/bin/busctl --user call "$owner" /org/freedesktop/Notifications org.freedesktop.Notifications Notify "susssasa{sv}i" "Surface DTX" 0 input-tablet "$1" "$2" 0 2 transient b true urgency y "$3" "$4") || exit 1
+         nid=${reply#u }
+@@ -22,7 +30,14 @@
+     exit 1
+ }
+ restore() {
+-    for i in 1 2 3 4 5 6 7 8 9 10; do
++    [ ! -e /run/surface-gpu-recovery/reboot-required ] || return 1
++    bridge=/sys/bus/pci/devices/0000:00:1d.4
++    # The GPU may have been logically removed before unlatching.
++    for i in 1 2 3 4 5; do
++        [ -d "$gpu" ] && break
++        [ "$(cat "$bridge/vendor" 2>/dev/null)" = 0x8086 ] &&
++        [ "$(cat "$bridge/device" 2>/dev/null)" = 0x34b4 ] || return 1
++        printf '1\n' > "$bridge/rescan" || return 1
+         [ -d "$gpu" ] && break
+         sleep 1
+     done
+@@ -41,27 +56,72 @@
+     [ "$(basename "$(readlink "$gpu/driver")")" = nvidia ] || return 1
+     modprobe nvidia_drm && modprobe nvidia_uvm || return 1
+     printf 'auto\n' > "$gpu/power/control" || return 1
++    if [ -x /usr/local/libexec/surface-gpu-ensure-nodes ] && [ ! -e /run/surface-gpu-blocked ]; then
++        # The detach handler already owns the transition lock.
++        /usr/local/libexec/surface-gpu-ensure-nodes || return 1
++    fi
+     logger -t surface-detach -- 'NVIDIA driver restored.'
+ }
+ [ "$(id -u)" = 0 ] || { echo 'Run as root.' >&2; exit 1; }
+ exec 9>/run/surface-dtx-gpu.lock
+ flock -w 5 9 || deny 'Another GPU transition is in progress.'
++if [ -e /run/surface-gpu-update-reboot-required ]; then
++    deny 'Graphics or kernel update pending. Restart with the base attached before detaching or restoring NVIDIA.'
++fi
+ if [ "${1:-}" = restore ]; then
+     restore || { notify 'NVIDIA not ready' 'The base was detected but the graphics driver could not be restored. Save work and restart with the screen attached.' critical; exit 1; }
+     exit 0
+ fi
+-[ "$(cat "$gpu/vendor" 2>/dev/null)" = 0x10de ] &&
+-[ "$(cat "$gpu/device" 2>/dev/null)" = 0x1f36 ] || deny 'The expected NVIDIA GPU is not detected. Reattach the base and restart if necessary.'
++# A missing GPU does not prevent physical detachment.
++if [ -e "$gpu" ]; then
++    [ "$(cat "$gpu/vendor" 2>/dev/null)" = 0x10de ] &&
++    [ "$(cat "$gpu/device" 2>/dev/null)" = 0x1f36 ] || deny 'Unexpected or unreadable PCI device; cannot verify safe detachment.'
++fi
+ # Check open handles before power status so the notification names the blocker.
+ for node in /dev/nvidia* "$gpu"/drm/card* "$gpu"/drm/renderD*; do
+     case "$node" in "$gpu"/drm/*) node="/dev/dri/${node##*/}" ;; esac
+     [ -c "$node" ] || continue
+-    pids=$(fuser "$node" 2>/dev/null) || continue
++    pids=
++    raw=
++    for attempt in 1 2 3; do
++        raw=$(fuser "$node" 2>/dev/null)
++        result=$?
++        if [ "$result" = 1 ]; then
++            pids=
++            break
++        fi
++        [ "$result" = 0 ] || deny "Cannot verify GPU clients for $node."
++        pids=$(printf '%s\n' "$raw" | tr ' ' '\n' | grep -E '^[0-9]+$')
++        [ -n "$pids" ] && break
++        sleep 0.3
++    done
++    if [ -z "$pids" ]; then
++        blocked=0
++        for attempt in 1 2 3; do
++            fuser -s "$node" 2>/dev/null
++            check=$?
++            if [ "$check" = 0 ]; then
++                blocked=1
++                sleep 0.3
++            elif [ "$check" = 1 ]; then
++                blocked=0
++                break
++            else
++                deny "Cannot verify GPU clients for $node."
++            fi
++        done
++        if [ "$blocked" = 1 ]; then
++            logger -t surface-detach -- "GPU client check on $node: status=$result output=${raw:-<empty>}"
++            deny "NVIDIA is in use by an unidentifiable process on $node. Close GPU applications and try again."
++        fi
++        continue
++    fi
+     names=''
+     for pid in $pids; do
+         name=$(ps -p "$pid" -o comm= 2>/dev/null)
+         names="$names ${name:-unknown} (PID $pid);"
+     done
++    [ -n "$names" ] || names=" unknown process;"
+     deny "NVIDIA is in use by:$names Close these applications and try again."
+ done
+ for link in /dev/disk/by-id/usb-*; do
+@@ -71,14 +131,41 @@
+     [ -z "$mounts" ] || deny "USB storage $dev is mounted at $mounts. Safely eject it first."
+ done
+ # Check mounted descendants of USB disks, including mapped volumes.
+-for disk in $(lsblk -dnrpo NAME,TRAN | awk '$2=="usb"{print $1}'); do
+-    mounts=$(lsblk -nrpo MOUNTPOINTS "$disk" | grep -v '^[[:space:]]*$')
++disks=$(lsblk -dnrpo NAME,TRAN) || deny 'Cannot verify USB storage.'
++for disk in $(printf '%s\n' "$disks" | awk '$2=="usb"{print $1}'); do
++    all_mounts=$(lsblk -nrpo MOUNTPOINTS "$disk") || deny "Cannot verify USB storage $disk."
++    mounts=$(printf '%s\n' "$all_mounts" | grep -v '^[[:space:]]*$')
+     [ -z "$mounts" ] || deny "USB storage $disk is mounted: $mounts. Safely eject it first."
+ done
+-state=$(cat "$gpu/power_state" 2>/dev/null)
+-[ "$state" = D3cold ] || deny "NVIDIA is still awake ($state). Close GPU applications and try again once it sleeps."
++# No endpoint to release. GPU-client and USB-storage checks still ran.
++if [ ! -e "$gpu" ]; then
++    if [ "${1:-}" = check ]; then
++        notify 'Detachment checks passed' 'NVIDIA is not detected and no active GPU clients or mounted USB storage were found. The screen is still locked.' normal
++    else
++        logger -t surface-detach -- 'NVIDIA endpoint absent; safety checks passed; requesting normal latch unlock.'
++    fi
++    exit 0
++fi
++# Revalidate identity after the checks, in case of a hotplug event.
++[ "$(cat "$gpu/vendor" 2>/dev/null)" = 0x10de ] &&
++[ "$(cat "$gpu/device" 2>/dev/null)" = 0x1f36 ] || deny 'GPU changed during detachment checks; try again.'
++# An unbound endpoint has no driver to quiesce. A bound endpoint must sleep.
++if [ -L "$gpu/driver" ]; then
++    [ "$(basename "$(readlink "$gpu/driver")")" = nvidia ] || deny 'Unexpected GPU driver; cannot safely release it.'
++    state=$(cat "$gpu/power_state" 2>/dev/null)
++    # Camera/audio probing can wake the GPU briefly. Wait for runtime PM to
++    # settle before declaring detachment unsafe.
++    if [ "$state" != D3cold ]; then
++        for _ in $(seq 1 15); do
++            sleep 1
++            state=$(cat "$gpu/power_state" 2>/dev/null)
++            [ "$state" = D3cold ] && break
++        done
++    fi
++    [ "$state" = D3cold ] || deny "NVIDIA is still awake ($state). Close GPU applications and try again once it sleeps."
++fi
+ if [ "${1:-}" = check ]; then
+-    notify 'Detachment checks passed' 'The GPU is idle and no mounted USB storage was detected. The screen is still locked.' normal
++    notify 'Detachment checks passed' 'The GPU is idle or unbound and no mounted USB storage was detected. The screen is still locked.' normal
+     exit 0
+ fi
+ override=$(cat "$gpu/driver_override" 2>/dev/null) || deny 'Cannot read GPU driver override.'
+@@ -86,13 +173,27 @@
+ notify 'Preparing screen detachment' 'Releasing the NVIDIA driver. Wait for the green light and the safe-to-detach notification.' normal
+ printf '%s\n' "$guard" > "$gpu/driver_override" || deny 'Cannot prevent NVIDIA from rebinding.'
+ # Do not force unload modules; the kernel refuses if they are in use.
+-if ! modprobe -r nvidia_drm nvidia_uvm nvidia_modeset nvidia || [ -L "$gpu/driver" ]; then
++if [ -L "$gpu/driver" ] && { ! modprobe -r nvidia_drm nvidia_uvm nvidia_modeset nvidia || [ -L "$gpu/driver" ]; }; then
+     if restore; then
+         deny 'The NVIDIA kernel driver is still busy. Close GPU applications and try again.'
+     else
+         deny 'Driver release failed and NVIDIA could not be restored. Save work and restart with the screen attached.'
+     fi
+ fi
+-logger -t surface-detach -- 'NVIDIA driver released; requesting normal latch unlock.'
++# Remove only the verified discrete GPU while its base is still connected.
++# Never remove the upstream bridge, Intel GPU, or a driver with open clients.
++if [ -d "$gpu" ]; then
++    if [ "$(cat "$gpu/vendor" 2>/dev/null)" != 0x10de ] ||
++       [ "$(cat "$gpu/device" 2>/dev/null)" != 0x1f36 ] ||
++       [ -L "$gpu/driver" ] ||
++       ! printf '1\n' > "$gpu/remove" || [ -e "$gpu" ]; then
++        if restore; then
++            deny 'PCIe GPU removal failed. The driver was restored; try again.'
++        else
++            deny 'PCIe GPU removal failed. Save work and restart with the base attached.'
++        fi
++    fi
++fi
++logger -t surface-detach -- 'NVIDIA driver released and PCI endpoint removed; requesting normal latch unlock.'
+ # The stock user daemon announces readiness only once the latch is unlocked.
+ exit 0

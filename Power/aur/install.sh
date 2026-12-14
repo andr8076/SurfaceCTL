@@ -17,7 +17,7 @@ done
 # Create only the dedicated, non-login build identity.
 install -Dm644 surfacectl-aur.conf /etc/sysusers.d/surfacectl-aur.conf
 /usr/bin/systemd-sysusers /etc/sysusers.d/surfacectl-aur.conf
-IFS=: read -r name pass uid gid desc home shell < <(getent passwd surfacectl-aur)
+IFS=: read -r _name _pass uid _gid _desc _home shell < <(getent passwd surfacectl-aur)
 [[ $uid -gt 0 && $uid -lt 1000 && $shell == /usr/bin/nologin && $(id -Gn surfacectl-aur) == surfacectl-aur ]] || { echo 'Unexpected build account configuration'; exit 1; }
 install -Dm755 aur_worker.py /usr/local/libexec/surfacectl-aur-maintenance.py
 tmp=$(mktemp -d)

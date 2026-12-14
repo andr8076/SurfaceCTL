@@ -7,4 +7,4 @@ After=user-%i.slice
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/bin/true
-ExecStop=/usr/local/libexec/surface-gpu-device-block unblock
+ExecStop=/usr/local/libexec/surface-gpu-device-block unblock %i

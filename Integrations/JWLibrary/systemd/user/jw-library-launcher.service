@@ -1,0 +1,5 @@
+[Unit]
+Description=Preserve JW Library desktop integration
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B /usr/lib/surfacectl/integrations/jw-library/jw-library-launcher.py

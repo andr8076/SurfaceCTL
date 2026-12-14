@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=SurfaceCTL
+Comment=Surface Book power and performance management
+Exec=/usr/bin/surfacectl-power
+Icon=preferences-system
+Terminal=false
+Categories=System;Settings;

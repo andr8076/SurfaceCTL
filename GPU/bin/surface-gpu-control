@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import configparser, json, os, re, shlex, stat, subprocess, sys, time, urllib.parse, uuid
+import configparser, json, os, re, shlex, subprocess, sys, time, urllib.parse, uuid
 from pathlib import Path
 import psutil
 home=Path.home(); config_home=Path(os.environ.get('XDG_CONFIG_HOME',str(home/'.config'))); cfg=config_home/'surface-gpu-control'; runtime=Path(os.environ.get('XDG_RUNTIME_DIR',f'/run/user/{os.getuid()}'))/'surface-gpu-control'
@@ -85,7 +85,7 @@ def steam_id(pid,app,entry=None):
  return None
 def reserve_allows():
  try:
-  result=subprocess.run(['/usr/bin/python3','-I','-B','/usr/lib/surfacectl/power/gpu_reserve.py'],capture_output=True,timeout=8)
+  result=subprocess.run(['/usr/bin/python3','-B','/usr/lib/surfacectl/power/gpu_reserve.py'],capture_output=True,timeout=8)
   return result.returncode==0
  except (OSError,subprocess.SubprocessError):return False
 def nodes_ready():
