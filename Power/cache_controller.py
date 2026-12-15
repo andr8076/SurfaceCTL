@@ -1,5 +1,5 @@
 """SurfaceCTL application caching; bounded workers managed by the existing policy daemon."""
-import json, os, sys, time, subprocess, stat, fcntl
+import json, os, sys, time, subprocess, stat, fcntl, collections
 from pathlib import Path
 import cache_resources as resources
 import cache_planner as planner
@@ -52,8 +52,15 @@ def learn():
     if not settings["cache_enabled"] or not settings["cache_learning"]:return
     state_dir()
     path=STATE/"learned.json";state=resources.load(path)
-    active=planner.running() & eligible_apps(settings)
-    old=set(state.get("active_apps",[]))
+    ac,batteries=power()
+    if ac is not True:
+        attached=[b.get("capacity") for b in batteries if b.get("id") in ("BAT1","BAT2")]
+        if ac is not False or not attached or any(v is None or v<20 for v in attached):return
+    detected,unknown=planner.running_state()
+    boot=Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    same_boot=state.get("active_boot",boot)==boot
+    old=set(state.get("active_apps",[])) if same_boot else set()
+    active=(detected | (old & unknown)) & eligible_apps(settings)
     first="active_apps" not in state
     newly=active-old
     if not first:
@@ -62,6 +69,7 @@ def learn():
         if paths:resources.learn(state,app,paths)
     if "jw-library" in newly:resources.learn(state,"jw-library",resources.jw_seeds())
     state["active_apps"]=sorted(active)
+    state["active_boot"]=boot
     resources.save(path,state)
     status(read_status().get("message","Learning application usage"),launches=sum(state["launches"].values()))
 
@@ -81,8 +89,10 @@ def prefetch():
     # Disable all unselected applications, including desktop and generic library candidates.
     active |= set(resources.APPS)-eligible_apps(settings)
     budget=settings["cache_budget_mib"]*MIB
-    rows,_,skips=planner.plan(state,budget,active)
-    total=0;files=0;started=time.monotonic();last_check=started;reason=None
+    started=time.monotonic()
+    rows,_,skips=planner.plan(state,budget,active,deadline=started+3)
+    total=0;files=0;last_check=started;reason=None
+    per_app=collections.Counter(); unknown_bytes=0
     for row in rows:
         if time.monotonic()-started>=8:reason="Time budget reached";break
         fresh=load();reason=safety(fresh)
@@ -103,10 +113,12 @@ def prefetch():
                         if row["app"] not in eligible_apps(fresh):reason="Application preference changed";break
                     if total+n>min(budget,fresh["cache_budget_mib"]*MIB):reason="Byte budget reached";break
                     os.posix_fadvise(f.fileno(),off,n,os.POSIX_FADV_WILLNEED);total+=n
+                    per_app[row["app"]]+=n
+                    if row["resident_fraction"] is None:unknown_bytes+=n
                 files+=1
         except OSError:continue
         if reason:break
-    status(reason or ("Caching complete" if total else "Nothing to prefetch"),last_run=time.time(),advised_bytes=total,files=files,skips=skips,launches=sum(state["launches"].values()))
+    status(reason or ("Caching complete" if total else "Nothing to prefetch"),last_run=time.time(),advised_bytes=total,files=files,skips=skips,advised_by_app=dict(per_app),unknown_residency_bytes=unknown_bytes,launches=sum(state["launches"].values()))
 
 def worker(mode):
     state_dir()
@@ -165,8 +177,11 @@ class CacheController:
         elif reasons:self.message("Waiting for idle system")
         elif not safe:self.message("Sleep or maintenance takes priority")
         elif now-self.lock_since<60:self.message("Waiting for 60 seconds locked")
-        # Observe app presence on a sparse cadence, only on AC; no extra resident service.
-        if settings["cache_learning"] and s.ac is True and not reasons and decision.action in ("none","wait") and (decision.remaining is None or decision.remaining>20) and now-self.last_learn>=60:
+        # Learn on AC, or at a lower cadence while the battery-powered desktop
+        # is in use. The worker checks charge before reading process mappings.
+        learning_source=s.ac is True or (s.ac is False and s.locked is False and getattr(s,"display_off",None) is not True)
+        cadence=60 if s.ac is True else 120
+        if settings["cache_learning"] and learning_source and not reasons and decision.action in ("none","wait") and (decision.remaining is None or decision.remaining>20) and now-self.last_learn>=cadence:
             self.last_learn=now;self.launch("learn",now)
 
 if __name__=="__main__":

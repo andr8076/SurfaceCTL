@@ -125,8 +125,21 @@ service is installed. Caching requires Performance mode, 60 seconds continuously
 locked, sufficient available memory, no pending sleep or maintenance, and low
 system pressure. It never locks RAM. Settings > Performance controls the
 feature and three priority applications. Learning samples running allowlisted
-applications on AC, with no document or browser-history collection. Short-lived
-launches may be missed. State lives under ~/.local/state/surfacectl/cache.
+applications every 60 seconds on AC, or every 120 seconds on an unlocked,
+lit battery-powered desktop when each attached battery is at least 20%.
+No application files are prefetched on battery. No document or browser-history
+collection occurs. Short-lived launches may be missed; Waydroid session status
+is only a proxy for JW Library usage. The adaptive planner uses seven-day
+half-life launch and transition weights while retaining lifetime counts for
+diagnostics. Unknown Waydroid state does not create a new observation, and
+native observations are restricted to the current user. Plans are bounded
+to three seconds within the existing eight-second prefetch window; residency
+probes time out individually. Status reports per-application advised bytes
+and bytes with unknown initial residency, not guaranteed loaded bytes or
+measured launch acceleration. State lives under ~/.local/state/surfacectl/cache.
+Existing learning files are compatible; legacy transition weights start fresh
+because they have no timestamps. Real launch-time A/B validation remains
+required before optimising based on observed speed gains.
 The existing surfacectl-power service and helper identifiers remain for compatibility.
 
 ### NVIDIA recovery after keyboard power loss

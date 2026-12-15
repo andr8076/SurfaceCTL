@@ -142,7 +142,7 @@ class SettingsPanel(QWidget):
         checkbox(form, "cache_jw", "JW Library")
         checkbox(form, "cache_chrome", "Google Chrome")
         checkbox(form, "cache_vscode", "Visual Studio Code")
-        form.addRow(label("Learning records application IDs and installed resource paths, not documents, browsing history or publications.", muted=True))
+        form.addRow(label("Learning observes application IDs and installed resource paths on AC, and less often on battery above 20% charge. No documents, browsing history or publications are recorded.", muted=True))
         sections.addStretch()
         sections = page("advanced", "Advanced")
         form = group("Status refresh", "Adjust how frequently the background policy checks system status.")

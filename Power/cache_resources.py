@@ -61,25 +61,57 @@ def save(path,data):
  fd=os.open(tmp,os.O_CREAT|os.O_TRUNC|os.O_WRONLY,0o600)
  with os.fdopen(fd,"w") as f:json.dump(data,f,indent=2,sort_keys=True)
  os.replace(tmp,path)
-def predictions(state,n=2):
- last=state["last"]
- links=state["transitions"].get(last["app"],{}) if last and time.time()-last["time"]<=1800 else {}
- scores={a:APPS[a][0]*0.1+count+2*links.get(a,0) for a,count in state["launches"].items() if a in APPS}
- return sorted(scores,key=lambda a:(-scores[a],a))[:n]
+# Keep lifetime counts for diagnostics, but decay the prediction model.
+HALF_LIFE = 7 * 86400
+def decayed(count, stamp, now):
+    return count * 2 ** (-max(0, now - stamp) / HALF_LIFE)
+
+def app_weight(state, app, now):
+    entry = state.get("recent_launches", {}).get(app)
+    if entry:
+        return decayed(entry["weight"], entry["time"], now)
+    # Compatible with the previous state format: resource observation timestamps
+    # are the best available approximation for historical app recency.
+    stamps = [m.get("last_seen", 0) for m in state.get("files", {}).get(app, {}).values()]
+    last = state.get("last") or {}
+    stamp = max(stamps + ([last["time"]] if last.get("app") == app else []), default=0)
+    return decayed(state["launches"].get(app, 0), stamp, now)
+
+def transition_weight(state, source, app, now):
+    entry = state.get("recent_transitions", {}).get(source, {}).get(app)
+    if entry:
+        return decayed(entry["weight"], entry["time"], now)
+    # Legacy transitions have no individual timestamps; don't invent recency.
+    return 0
+
+def predictions(state,n=2,now=None):
+    now = time.time() if now is None else now
+    last=state["last"]
+    source=last["app"] if last and 0 <= now-last["time"] <= 1800 else None
+    scores={a:APPS[a][0]*0.1+app_weight(state,a,now)+
+            (2*transition_weight(state,source,a,now) if source else 0)
+            for a in state["launches"] if a in APPS}
+    return sorted(scores,key=lambda a:(-scores[a],a))[:n]
+
 def record_launch(state,app,now):
- if app not in APPS:return False
- last=state["last"]
- if last and last["app"]==app and 0<=now-last["time"]<3:return False
- before=predictions(state)
- if before:
-  state["prediction_trials"]+=1
-  state["prediction_hits"]+=int(app in before)
- if last and 0<=now-last["time"]<=1800:
-  links=state["transitions"].setdefault(last["app"],{})
-  links[app]=links.get(app,0)+1
- state["launches"][app]=state["launches"].get(app,0)+1
- state["last"]={"app":app,"time":now}
- return True
+    if app not in APPS:return False
+    last=state["last"]
+    if last and last["app"]==app and 0<=now-last["time"]<3:return False
+    before=predictions(state,now=now)
+    if before:
+        state["prediction_trials"]+=1
+        state["prediction_hits"]+=int(app in before)
+    if last and 0<=now-last["time"]<=1800:
+        source=last["app"]
+        links=state["transitions"].setdefault(source,{})
+        links[app]=links.get(app,0)+1
+        weight=transition_weight(state,source,app,now)+1
+        state.setdefault("recent_transitions",{}).setdefault(source,{})[app]={"weight":weight,"time":now}
+    weight=app_weight(state,app,now)+1
+    state.setdefault("recent_launches",{})[app]={"weight":weight,"time":now}
+    state["launches"][app]=state["launches"].get(app,0)+1
+    state["last"]={"app":app,"time":now}
+    return True
 def learn(state,app,paths):
  now=time.time();out=state["files"].setdefault(app,{})
  for path in paths:
