@@ -42,11 +42,11 @@ if [[ "$pv" != "plasma-desktop 6.8.4-1" ]]; then
     warn "Plasma package version changed ($pv). Lock-screen QML needs a compatibility review; no older QML installed."
 elif [[ $(hash "$bundle/LockScreenUi.qml") != 79ddb7a04cf69a17c0f5d80fb6ec1f13c661b9e9b47af4ac812a7ea53a5596b5 ||
         $(hash "$bundle/MainBlock.qml") != 88de8bf995fd82afa0e94f95e3fc72d8c35d2262aa0116a229fc8ef91aedf4d0 ||
-        $(hash "$bundle/GazeIndicator.qml") != a6fd23a6ed4aa8e012fa06aaa860ee0ea059415943c943382ae0333c6eb7a29c ]] ||
+        $(hash "$bundle/GazeIndicator.qml") != c852cfa0beb9e59b5dd46b71b2274f1dc8b0109f573bd0d22c06bea97a6d8b26 ]] ||
      ! known "$q/LockScreenUi.qml" fa777ee2b5a581cab864e73855cf5bc0f08f0e02c58ec712b5eca70294ca5b50 79ddb7a04cf69a17c0f5d80fb6ec1f13c661b9e9b47af4ac812a7ea53a5596b5 ||
      ! known "$q/MainBlock.qml" 60f19799ac9c8a198219011fac3de07ede934e61c285e7b3cb11518270d10445 88de8bf995fd82afa0e94f95e3fc72d8c35d2262aa0116a229fc8ef91aedf4d0 ||
      { [[ -e "$q/GazeIndicator.qml" || -L "$q/GazeIndicator.qml" ]] &&
-       ! known "$q/GazeIndicator.qml" a6fd23a6ed4aa8e012fa06aaa860ee0ea059415943c943382ae0333c6eb7a29c a6fd23a6ed4aa8e012fa06aaa860ee0ea059415943c943382ae0333c6eb7a29c; }; then
+       ! known "$q/GazeIndicator.qml" a6fd23a6ed4aa8e012fa06aaa860ee0ea059415943c943382ae0333c6eb7a29c c852cfa0beb9e59b5dd46b71b2274f1dc8b0109f573bd0d22c06bea97a6d8b26; }; then
     warn "Unexpected lock-screen QML checksum; no automatic replacement."
 else
     replace "$bundle/GazeIndicator.qml" "$q/GazeIndicator.qml" 644
