@@ -16,6 +16,17 @@ class AURWorkerTests(unittest.TestCase):
         with patch.dict(G,{"newer":lambda a,b:int(a)>int(b)}):
             self.assertEqual(set(W["candidates"](local,metadata)),{"foo"})
             self.assertEqual(set(W["candidates"](local,metadata)["foo"]),{"foo","bar"})
+    def test_ignorepkg_excludes_group_and_debug(self):
+        local={"gaze-bin":"1","gaze-bin-debug":"1","other":"1"}
+        metadata={n:{"Name":n,"Version":"2","PackageBase":n} for n in ("gaze-bin","other")}
+        with patch.dict(G,{"newer":lambda a,b:int(a)>int(b)}):
+            for patterns in (["gaze*"],["gaze-bin"],["gaze-bin-debug"]):
+                self.assertEqual(set(W["candidates"](local,metadata,patterns)),{"other"})
+    def test_ignored_build_never_starts(self):
+        install=Mock()
+        with patch.dict(G,{"guard":Mock(),"ignored_patterns":lambda:["gaze*"],"install_deps":install}):
+            self.assertEqual(W["build"]("gaze-bin",{"gaze-bin":{"Version":"2"}},{"gaze-bin":"1"}),[])
+        install.assert_not_called()
     def test_no_shell_names(self):
         for n in ("-bad","../foo","foo;id","foo/bar","..","foo\nbar"):
             self.assertFalse(W["valid_name"](n),n)

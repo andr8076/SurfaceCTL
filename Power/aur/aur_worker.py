@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 """Root-owned AUR maintenance coordinator. PKGBUILDs run only in a sandboxed build unit."""
 import collections
+import fnmatch
 import json
 import os
 import pathlib
@@ -64,7 +65,19 @@ def rpc(names):
             result[r["Name"]]=r
     return result
 
-def candidates(local,metadata):
+def ignored_patterns():
+    # pacman -U is explicit and can bypass IgnorePkg, so enforce it here.
+    return output("/usr/bin/pacman-conf","IgnorePkg").split()
+
+def is_ignored(name,patterns):
+    return any(fnmatch.fnmatchcase(name,pattern) for pattern in patterns)
+
+def group_ignored(base,rows,local,patterns):
+    names={base,*rows}
+    names.update(name+"-debug" for name in tuple(names) if name+"-debug" in local)
+    return any(is_ignored(name,patterns) for name in names)
+
+def candidates(local,metadata,patterns=()):
     groups=collections.defaultdict(dict)
     for name,r in metadata.items():
         if name in local and newer(r["Version"],local[name]):
@@ -73,7 +86,7 @@ def candidates(local,metadata):
     for name,r in metadata.items():
         if name in local and r["PackageBase"] in groups:
             groups[r["PackageBase"]][name]=r
-    return dict(groups)
+    return {base:rows for base,rows in groups.items() if not group_ignored(base,rows,local,patterns)}
 
 def guard():
     # Reuse the installed, root-owned official maintenance prerequisites.
@@ -218,6 +231,7 @@ def self_test():
 def build(base,rows,local):
     if not valid_name(base):raise RuntimeError("Invalid package base")
     guard()
+    if group_ignored(base,rows,local,ignored_patterns()):return []
     install_deps(rows)
     guard()
     account=pwd.getpwnam(BUILDER)
@@ -236,6 +250,11 @@ def build(base,rows,local):
         selected=select_archives(paths,rows,fresh)
         if not selected:return []
         guard()
+        # Re-read exclusions immediately before the explicit installation.
+        patterns=ignored_patterns()
+        if group_ignored(base,rows,fresh,patterns) or any(is_ignored(n,patterns) for n in selected):
+            print(f"AUR: {base} is pinned; installation skipped",flush=True)
+            return []
         # Preserve normal pacman's signature, dependency and conflict checks.
         run([PACMAN,"-U","--needed","--noconfirm","--",*[str(v[0]) for v in selected.values()]])
         after=installed()
@@ -256,7 +275,7 @@ def main():
     started=time.time();done=[];failures=[]
     try:
         guard()
-        local=installed();metadata=rpc(local);groups=candidates(local,metadata)
+        local=installed();metadata=rpc(local);groups=candidates(local,metadata,ignored_patterns())
         print(f"AUR: {len(local)} foreign packages, {len(metadata)} matching entries, {len(groups)} update groups",flush=True)
         publish("running","Checking AUR updates",done,started)
         # One bounded build per package base; no VCS polling beyond AUR version metadata.
