@@ -1,0 +1,219 @@
+--- a/contents/ui/pages/BatteryPage.qml
++++ b/contents/ui/pages/BatteryPage.qml
+@@ -56,11 +56,30 @@
+         `
+     ]
+ 
+-    property var inhibitionControl: Qt.createQmlObject(
+-        root.plasmaVersion < 3 ? possibleInhibitionControls[0] : possibleInhibitionControls[1], 
+-        batterymonitor, 
+-        "inhibitionControl"
+-    )
++    // Prefer the current API. The version command completes asynchronously.
++    property var inhibitionControl: {
++        try {
++            return Qt.createQmlObject(possibleInhibitionControls[1], batterymonitor, "inhibitionControl")
++        } catch (error) {
++            return Qt.createQmlObject(possibleInhibitionControls[0], batterymonitor, "inhibitionControl")
++        }
++    }
++
++    readonly property var activeInhibitions: {
++        if (typeof inhibitionControl.requestedInhibitions !== "undefined") {
++            const result = []
++            const items = inhibitionControl.requestedInhibitions
++            for (let i = 0; i < items.length; ++i) {
++                const item = items[i]
++                if (item.active) {
++                    result.push({Name: item.appName, PrettyName: item.prettyName,
++                                 Icon: item.icon, Reason: item.reason})
++                }
++            }
++            return result
++        }
++        return inhibitionControl.inhibitions || []
++    }
+ 
+     readonly property bool kcmAuthorized: KAuthorized.authorizeControlModule("powerdevilprofilesconfig")
+     readonly property bool kcmEnergyInformationAuthorized: KAuthorized.authorizeControlModule("kcm_energyinfo")
+@@ -105,7 +124,7 @@
+         remainingTime: batteryControl.remainingTime
+         activeProfile: powerProfilesControl.activeProfile
+         activeProfileError: powerProfilesControl.profileError
+-        inhibitions: inhibitionControl.inhibitions
++        inhibitions: batterymonitor.activeInhibitions
+         inhibitsLidAction: inhibitionControl.isLidPresent && !inhibitionControl.triggersLidAction
+         profilesInstalled: powerProfilesControl.isPowerProfileDaemonInstalled
+         profiles: powerProfilesControl.profiles
+--- a/contents/ui/pages/NightLightPage.qml
++++ b/contents/ui/pages/NightLightPage.qml
+@@ -127,7 +127,7 @@
+                             toggle();
+                         }
+                     }
+-                    onToggled: plasmaVersion < 4 ? control.toggleInhibition() : NightLightInhibitor.toggleInhibition()
++                    onToggled: typeof control.toggleInhibition === "function" ? control.toggleInhibition() : NightLightInhibitor.toggleInhibition()
+                 }
+ 
+                 PlasmaComponents3.Button {
+@@ -254,9 +254,11 @@
+         `
+     ]
+ 
+-    property var control: Qt.createQmlObject(
+-        root.plasmaVersion < 4 ? possibleNightLightControls[0] : possibleNightLightControls[1],
+-        nightLightPage,
+-        "nightLightControl"
+-    )
++    property var control: {
++        try {
++            return Qt.createQmlObject(possibleNightLightControls[1], nightLightPage, "nightLightControl")
++        } catch (error) {
++            return Qt.createQmlObject(possibleNightLightControls[0], nightLightPage, "nightLightControl")
++        }
++    }
+ }
+--- a/contents/ui/pages/VolumePage.qml
++++ b/contents/ui/pages/VolumePage.qml
+@@ -26,7 +26,24 @@
+     }
+ 
+     property bool volumeFeedback: config.audioFeedback
+-    property bool globalMute: config.globalMute
++    readonly property bool splitMuteApi: typeof config.globalMuteSinks !== "undefined"
++    readonly property bool globalMute: splitMuteApi ? config.globalMuteSinks : Boolean(config.globalMute)
++
++    function togglePlaybackMute() {
++        if (splitMuteApi) GlobalService.globalMuteSinks()
++        else GlobalService.globalMute()
++    }
++
++    function clearPlaybackMute() {
++        if (splitMuteApi) {
++            config.globalMuteSinks = false
++            config.globalMuteSinksMutedDevices = []
++        } else {
++            config.globalMute = false
++            config.globalMuteDevices = []
++        }
++        config.save()
++    }
+     property string displayName: i18n("Audio Volume")
+     property QtObject draggedStream: null
+ 
+@@ -191,7 +208,7 @@
+ 
+                 icon.name: "audio-volume-muted"
+                 onClicked: {
+-                    GlobalService.globalMute()
++                    volumePage.togglePlaybackMute()
+                 }
+                 checked: globalMute
+ 
+--- a/contents/ui/pages/components/battery/MainView.qml
++++ b/contents/ui/pages/components/battery/MainView.qml
+@@ -4,6 +4,7 @@
+ import org.kde.kquickcontrolsaddons 2.1
+ import org.kde.plasma.components 3.0 as PlasmaComponents3
+ import org.kde.plasma.core as PlasmaCore
++import org.kde.kirigami as Kirigami
+ import org.kde.plasma.extras 2.0 as PlasmaExtras
+ 
+ PlasmaComponents3.ScrollView {
+@@ -45,7 +46,7 @@
+         required property var profileHolds
+ 
+         property alias isManuallyInhibited: pmSwitch.isManuallyInhibited
+-        property alias isManuallyInhibitedError: pmSwitch.isManuallyInhibited
++        property alias isManuallyInhibitedError: pmSwitch.isManuallyInhibitedError
+ 
+         signal inhibitionChangeRequested(bool inhibit)
+         signal activateProfileRequested(string profile)
+@@ -68,7 +69,7 @@
+         Column {
+             id: batteryList
+ 
+-            spacing: PlasmaCore.Units.smallSpacing * 2
++            spacing: Kirigami.Units.smallSpacing * 2
+ 
+             readonly property Item firstHeaderItem: {
+                 if (powerProfileItem.visible) {
+--- a/contents/ui/pages/components/battery/PowerManagementItem.qml
++++ b/contents/ui/pages/components/battery/PowerManagementItem.qml
+@@ -168,7 +168,7 @@
+                 visible: powerManagementItem.inhibitsLidAction || (powerManagementItem.inhibitions.length > 0)
+ 
+                 InhibitionHint {
+-                  anchors.fill:parent
++                  Layout.fillWidth: true
+                     visible: powerManagementItem.inhibitsLidAction
+                     iconSource: "computer-laptop"
+                     text: i18nc("Minimize the length of this string as much as possible", "Your laptop is configured not to sleep when closing the lid while an external monitor is connected.")
+--- a/contents/ui/pages/components/network/Toolbar.qml
++++ b/contents/ui/pages/components/network/Toolbar.qml
+@@ -162,36 +162,30 @@
+         KeyNavigation.left: planeModeSwitchButton.visible ? planeModeSwitchButton : planeModeSwitchButton.KeyNavigation.left
+         KeyNavigation.right: searchTextField
+ 
++        readonly property bool modernHotspotApi: typeof handler.hotspotActive !== "undefined"
++        property bool legacyHotspotActive: false
++        readonly property bool actualHotspotActive: modernHotspotApi ? handler.hotspotActive : legacyHotspotActive
++        checked: actualHotspotActive
++
+         onClicked: {
+-            if (PlasmaNM.Configuration.hotspotConnectionPath) {
+-                checked = false
+-                handler.stopHotspot()
+-            } else {
+-                checked = true
+-                handler.createHotspot()
+-            }
++            // Derive the UI from the actual connection, not the optimistic click.
++            checked = Qt.binding(() => hotspotButton.actualHotspotActive)
++            if (actualHotspotActive) handler.stopHotspot()
++            else handler.createHotspot()
+         }
+ 
+         PlasmaComponents3.ToolTip {
+-            id: tooltip
++            text: hotspotButton.actualHotspotActive ? i18n("Disable Hotspot") : i18n("Create Hotspot")
+         }
+ 
+         Connections {
+-            target: handler
+-            function onHotspotCreated() {
+-                hotspotButton.checked = true
+-                tooltip.text = i18n("Disable Hotspot")
+-            }
+-
+-            function onHotspotDisabled() {
+-                hotspotButton.checked = false
+-                tooltip.text = i18n("Create Hotspot")
+-            }
+-        }
+-
++            target: hotspotButton.modernHotspotApi ? null : handler
++            function onHotspotCreated() { hotspotButton.legacyHotspotActive = true }
++            function onHotspotDisabled() { hotspotButton.legacyHotspotActive = false }
++        }
+         Component.onCompleted: {
+-            checked = PlasmaNM.Configuration.hotspotConnectionPath
+-            tooltip.text = PlasmaNM.Configuration.hotspotConnectionPath ? i18n("Disable Hotspot") : i18n("Create Hotspot")
++            if (!modernHotspotApi)
++                legacyHotspotActive = Boolean(PlasmaNM.Configuration.hotspotConnectionPath)
+         }
+     }
+ 
+--- a/contents/ui/pages/components/volume/DeviceListItem.qml
++++ b/contents/ui/pages/components/volume/DeviceListItem.qml
+@@ -39,9 +39,7 @@
+ 
+     onMutedChanged: {
+         if (type === "sink" && globalMute && !model.Muted) {
+-            config.globalMute = false;
+-            config.globalMuteDevices = [];
+-            config.save();
++            volumePage.clearPlaybackMute();
+         }
+     }
+ }

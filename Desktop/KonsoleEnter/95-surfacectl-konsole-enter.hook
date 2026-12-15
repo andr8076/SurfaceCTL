@@ -1,0 +1,10 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = konsole
+
+[Action]
+Description = Checking SurfaceCTL Enter plugin ABI after Konsole update
+When = PostTransaction
+Exec = /usr/local/libexec/surfacectl/konsole-enter-check

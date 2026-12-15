@@ -156,6 +156,8 @@ RTC Sync and Lid Display installers support `--check` and `--install` only.
 | KWin scripts and GPU environment | `Desktop/KWin/install.sh` | Scripts and the Intel-only KWin environment are installed globally; users only enable the scripts once in System Settings. |
 | Steam GPU launcher | `Integrations/Steam/install.sh` | Requires Power and GPU modules. Each user still sets the launch option to `/usr/bin/surface-steam-game-shell %command%`. |
 | KBoard wrapper | `Integrations/KBoard/install.sh` | Uses the existing `/opt/surface-sddm-kboard` installation. |
+| Konsole Enter | `Desktop/KonsoleEnter/rebuild.sh`, then the printed administrator install command | Builds against the installed Konsole release; ABI update check installed globally. |
+| KDE Control Station | `Desktop/ControlStation/apply.sh` | User-level patch for reviewed applet version; logout/login after install. |
 | TouchSwipe | `Desktop/TouchSwipe/install.sh` | Builds and installs the KWin effect. Use `--replace` once to back up an existing unmanaged plugin. |
 | Tablet | `Tablet/install.sh` | Existing global installer, `--stage` support and tests. |
 | Display recovery | `Hardware/Display/install.sh` | Existing global installer; build and self-test pass. No `--stage`. |
@@ -164,8 +166,6 @@ RTC Sync and Lid Display installers support `--check` and `--install` only.
 
 Not prepared here:
 
-- Konsole Enter: `Desktop/KonsoleEnter/build.py` needs a matching Konsole build
-  tree and headers; the currently installed global plugin can remain.
 - SmoothSwipe: only an upstream patch is retained; no source tree or installer.
 - Gaze release bundle and Polkit/IPU patches: intentionally unreconciled.
 - Hardware SDDM/sleep helpers: already installed globally under
