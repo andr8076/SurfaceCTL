@@ -9,7 +9,7 @@ import org.kde.taskmanager as TM
 
 PlasmoidItem {
     id: root
-    property var info: ({blocked: false, available: false, helper: false, state: "Checking…", recoveryDetail: "", byPid: {}, processes: {}, overrideCount: 0})
+    property var info: ({blocked: false, available: false, helper: false, state: "Checking…", recoveryDetail: "", rtd3Review: "", byPid: {}, processes: {}, overrideCount: 0})
     property bool details: false
     property string query: ""
     property string gpuFilter: "All"
@@ -18,7 +18,7 @@ PlasmoidItem {
     readonly property color intelColor: Kirigami.Theme.highlightColor
     readonly property color nvidiaColor: Kirigami.Theme.positiveTextColor
     readonly property color inactiveColor: Kirigami.Theme.disabledTextColor
-    readonly property color statusColor: info.blocked || info.state === "Restart required" ? "#e6b422" : !info.available ? inactiveColor : info.state === "D0" ? nvidiaColor : intelColor
+    readonly property color statusColor: info.blocked || info.state === "Restart required" || !!info.rtd3Review ? "#e6b422" : !info.available ? inactiveColor : info.state === "D0" ? nvidiaColor : intelColor
     readonly property string friendlyState: info.blocked ? "Blocked" : !info.available ? info.state : info.state === "D3cold" ? "Powered off" : info.state === "D0" ? "Awake" : info.state === "D3hot" ? "Standby" : info.state
     function tint(c, a) { return Qt.rgba(c.r,c.g,c.b,a) }
     function processCount(g) { let a=info.processes[g] || []; return a.reduce((n,x)=>n+x.pids.length,0) }
@@ -62,13 +62,13 @@ PlasmoidItem {
     // global colour scheme name (the panel can use a different palette).
     readonly property color gpuIconForeground: Kirigami.Theme.textColor
     readonly property bool gpuIconDark: (0.2126 * gpuIconForeground.r + 0.7152 * gpuIconForeground.g + 0.0722 * gpuIconForeground.b) > 0.5
-    readonly property string gpuIconState: info.blocked || info.state === "Restart required" ? "blocked-yellow" : !info.available ? "detached" : info.state === "D0" ? "awake" : "sleep"
+    readonly property string gpuIconState: info.blocked || info.state === "Restart required" || !!info.rtd3Review ? "blocked-yellow" : !info.available ? "detached" : info.state === "D0" ? "awake" : "sleep"
     readonly property string gpuIconName: "surface-gpu-" + gpuIconState + (gpuIconDark ? "-dark" : "")
     Plasmoid.icon: gpuIconName
     Plasmoid.title: "GPU Control"
     Plasmoid.status: PlasmaCore.Types.ActiveStatus
     toolTipMainText: "GPU Control"
-    toolTipSubText: "RTX 3000 · " + friendlyState
+    toolTipSubText: "RTX 3000 · " + friendlyState + (info.rtd3Review ? " · Power policy needs review" : "")
     function quote(s) { return "'" + String(s).replace(/'/g,"'\\''") + "'" }
     function run(args, cb) {
         let cmd = quote(program) + " -c " + quote('exec /usr/bin/surface-gpu-control "$@"') + " surfacectl " + args.map(quote).join(" ")
@@ -188,6 +188,14 @@ PlasmoidItem {
                     }
                     PC.Button { text: root.info.blocked ? "Allow NVIDIA" : "Block NVIDIA"; icon.name: root.info.blocked ? "unlock" : "lock"; enabled: !root.busy && !!root.info.helper && root.info.state !== "Restart required"; onClicked: root.policy(); Layout.minimumHeight: Kirigami.Units.gridUnit * 2.1 }
                 }
+            }
+            PC.Label {
+                visible: !!root.info.rtd3Review
+                Layout.fillWidth: true
+                text: root.info.rtd3Review || ""
+                wrapMode: Text.WordWrap
+                font.pointSize: Kirigami.Theme.smallFont.pointSize
+                color: root.statusColor
             }
             PC.Label {
                 visible: !root.info.available && !!root.info.recoveryDetail && root.friendlyState !== "Detached"

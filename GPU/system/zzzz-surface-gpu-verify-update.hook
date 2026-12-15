@@ -1,0 +1,17 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Type = Package
+Target = linux-surface
+Target = linux-surface-headers
+Target = nvidia*
+Target = lib32-nvidia*
+Target = linux-firmware-nvidia
+Target = dkms
+Target = mkinitcpio*
+
+[Action]
+Description = Revalidating Surface NVIDIA power policy after driver and boot-image maintenance
+When = PostTransaction
+Exec = /usr/local/libexec/surface-gpu-update-policy post

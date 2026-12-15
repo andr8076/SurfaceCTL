@@ -1,0 +1,18 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Type = Package
+Target = linux-surface
+Target = linux-surface-headers
+Target = nvidia*
+Target = lib32-nvidia*
+Target = linux-firmware-nvidia
+Target = dkms
+Target = mkinitcpio*
+
+[Action]
+Description = Preserving reviewed Surface NVIDIA power policy before related updates
+When = PreTransaction
+Exec = /usr/local/libexec/surface-gpu-update-policy pre
+AbortOnFail
